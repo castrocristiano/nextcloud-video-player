@@ -19,8 +19,10 @@
     <website>https://github.com/castrocristiano/nextcloud-video-player</website>
     <bugs>https://github.com/castrocristiano/nextcloud-video-player/issues</bugs>
     <repository type="git">https://github.com/castrocristiano/nextcloud-video-player.git</repository>
-    <screenshot>https://raw.githubusercontent.com/castrocristiano/nextcloud-video-player/main/screenshots/catalog-dark.png</screenshot>
-    <screenshot>https://raw.githubusercontent.com/castrocristiano/nextcloud-video-player/main/screenshots/player-light.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/castrocristiano/nextcloud-video-player/main/screenshots/catalog.jpg</screenshot>
+    <screenshot>https://raw.githubusercontent.com/castrocristiano/nextcloud-video-player/main/screenshots/player.jpg</screenshot>
+    <screenshot>https://raw.githubusercontent.com/castrocristiano/nextcloud-video-player/main/screenshots/fullscreen.jpg</screenshot>
+    <screenshot>https://raw.githubusercontent.com/castrocristiano/nextcloud-video-player/main/screenshots/library-folders.png</screenshot>
     <dependencies>
         <php min-version="8.2" max-version="8.5"/>
         <database>sqlite</database>
