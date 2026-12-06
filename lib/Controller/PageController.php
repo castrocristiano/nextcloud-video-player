@@ -11,13 +11,15 @@ use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 use OCP\AppFramework\Http\ContentSecurityPolicy;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\IRequest;
+use OCP\IUserSession;
 use OCP\Util;
 
 class PageController extends Controller
 {
     public function __construct(
         string $appName,
-        IRequest $request
+        IRequest $request,
+        private ?IUserSession $userSession = null
     ) {
         parent::__construct($appName, $request);
     }
@@ -33,9 +35,12 @@ class PageController extends Controller
         Util::addStyle(Application::APP_ID, 'style');
         Util::addScript(Application::APP_ID, 'main');
 
+        $userId = $this->userSession?->getUser()?->getUID() ?? '';
+
         $response = new TemplateResponse(Application::APP_ID, 'main', [
             'appId' => Application::APP_ID,
             'appVersion' => Application::APP_VERSION,
+            'userId' => $userId,
         ]);
 
         $csp = new ContentSecurityPolicy();

@@ -55,38 +55,50 @@ class SettingsController extends Controller
     public function saveSettings(): DataResponse
     {
         $adminCheck = $this->requireAdminUser();
-        if ($adminCheck instanceof DataResponse) {
-            return $adminCheck;
-        }
+        $response = $adminCheck instanceof DataResponse ? $adminCheck : null;
 
         $rawFolders = $this->request->getParam('globalFolders', []);
-        if (!is_array($rawFolders)) {
-            return $this->errorResponse($this->l10n->t('Invalid global folders payload'), Http::STATUS_BAD_REQUEST);
+        if ($response === null && !is_array($rawFolders)) {
+            $response = $this->errorResponse($this->l10n->t('Invalid global folders payload'), Http::STATUS_BAD_REQUEST);
         }
 
-        try {
-            $savedFolders = $this->folderConfigService->saveGlobalFolders($adminCheck, $rawFolders);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
+        if ($response === null && is_string($adminCheck)) {
+            try {
+                $response = $this->persistAndBuildSettingsResponse($adminCheck, $rawFolders);
+            } catch (InvalidArgumentException $e) {
+                $response = $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
+            }
         }
 
+        return $response ?? $this->errorResponse($this->l10n->t('Invalid request'), Http::STATUS_BAD_REQUEST);
+    }
+
+    /**
+     * @param array<mixed> $rawFolders
+     */
+    private function persistAndBuildSettingsResponse(string $adminUid, array $rawFolders): DataResponse
+    {
+        $savedFolders = $this->folderConfigService->saveGlobalFolders($adminUid, $rawFolders);
         $ffmpegEnabled = filter_var($this->request->getParam('ffmpegEnabled', false), FILTER_VALIDATE_BOOLEAN);
         $ffmpegPath = trim((string) $this->request->getParam('ffmpegPath', 'ffmpeg'));
         $ffprobePath = trim((string) $this->request->getParam('ffprobePath', 'ffprobe'));
         $sessionTtl = max(30, min(86400, (int) $this->request->getParam('sessionTtlSeconds', 180)));
         $maxConcurrent = max(0, min(100, (int) $this->request->getParam('maxConcurrentSessions', 0)));
 
+        $resolvedFfmpegPath = $ffmpegPath !== '' ? $ffmpegPath : 'ffmpeg';
+        $resolvedFfprobePath = $ffprobePath !== '' ? $ffprobePath : 'ffprobe';
+
         $this->config->setAppValue(Application::APP_ID, 'ffmpeg_enabled', $ffmpegEnabled ? '1' : '0');
-        $this->config->setAppValue(Application::APP_ID, 'ffmpeg_path', $ffmpegPath !== '' ? $ffmpegPath : 'ffmpeg');
-        $this->config->setAppValue(Application::APP_ID, 'ffprobe_path', $ffprobePath !== '' ? $ffprobePath : 'ffprobe');
+        $this->config->setAppValue(Application::APP_ID, 'ffmpeg_path', $resolvedFfmpegPath);
+        $this->config->setAppValue(Application::APP_ID, 'ffprobe_path', $resolvedFfprobePath);
         $this->config->setAppValue(Application::APP_ID, 'session_ttl_seconds', (string) $sessionTtl);
         $this->config->setAppValue(Application::APP_ID, 'max_concurrent_sessions', (string) $maxConcurrent);
 
         return new DataResponse([
             'globalFolders' => $savedFolders,
             'ffmpegEnabled' => $ffmpegEnabled,
-            'ffmpegPath' => $ffmpegPath !== '' ? $ffmpegPath : 'ffmpeg',
-            'ffprobePath' => $ffprobePath !== '' ? $ffprobePath : 'ffprobe',
+            'ffmpegPath' => $resolvedFfmpegPath,
+            'ffprobePath' => $resolvedFfprobePath,
             'sessionTtlSeconds' => $sessionTtl,
             'maxConcurrentSessions' => $maxConcurrent,
         ]);

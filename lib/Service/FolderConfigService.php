@@ -43,27 +43,8 @@ class FolderConfigService
 
             $folderPath = $entity->getFolderPath();
             $relPath = ltrim($folderPath, '/');
-            if ($relPath === '') {
-                continue;
-            }
-
-            try {
-                if (!$userFolder->nodeExists($relPath)) {
-                    continue;
-                }
-                $node = $userFolder->get($relPath);
-            } catch (NotFoundException|NotPermittedException) {
-                continue;
-            } catch (\Throwable) {
-                // Retry once if a 3rd-party cache listener (e.g. files_metadata) threw on first scan
-                try {
-                    $node = $userFolder->get($relPath);
-                } catch (\Throwable) {
-                    continue;
-                }
-            }
-
-            if (!$node instanceof Folder || !$node->isReadable()) {
+            $node = $relPath !== '' ? $this->resolveReadableFolder($userFolder, $relPath) : null;
+            if ($node === null) {
                 continue;
             }
 
@@ -77,6 +58,27 @@ class FolderConfigService
         }
 
         return $roots;
+    }
+
+    private function resolveReadableFolder(Folder $userFolder, string $relPath): ?Folder
+    {
+        $node = null;
+        try {
+            if ($userFolder->nodeExists($relPath)) {
+                $node = $userFolder->get($relPath);
+            }
+        } catch (NotFoundException|NotPermittedException) {
+            $node = null;
+        } catch (\Throwable) {
+            // Retry once if a 3rd-party cache listener (e.g. files_metadata) threw on first scan
+            try {
+                $node = $userFolder->get($relPath);
+            } catch (\Throwable) {
+                $node = null;
+            }
+        }
+
+        return ($node instanceof Folder && $node->isReadable()) ? $node : null;
     }
 
     /**
@@ -228,22 +230,39 @@ class FolderConfigService
     {
         $cleanRel = $this->safeNodeResolver->normalizeRelativePath($relativePath);
         $userFolder = $this->rootFolder->getUserFolder($userId);
+        $targetFolder = $this->resolveUserTargetFolder($userFolder, $cleanRel);
+        $currentPath = $cleanRel === '' ? '/' : '/' . $cleanRel;
 
+        $directories = $this->collectReadableSubdirectories($targetFolder, $cleanRel);
+        $breadcrumbs = $this->buildBrowseBreadcrumbs($cleanRel);
+
+        return [
+            'currentPath' => $currentPath,
+            'breadcrumbs' => $breadcrumbs,
+            'directories' => $directories,
+        ];
+    }
+
+    private function resolveUserTargetFolder(Folder $userFolder, string $cleanRel): Folder
+    {
         if ($cleanRel === '') {
-            $targetFolder = $userFolder;
-            $currentPath = '/';
-        } else {
-            if (!$userFolder->nodeExists($cleanRel)) {
-                throw new NotFoundException('Directory not found');
-            }
-            $node = $userFolder->get($cleanRel);
-            if (!$node instanceof Folder || !$node->isReadable()) {
-                throw new NotPermittedException('Directory is not readable');
-            }
-            $targetFolder = $node;
-            $currentPath = '/' . $cleanRel;
+            return $userFolder;
         }
+        if (!$userFolder->nodeExists($cleanRel)) {
+            throw new NotFoundException('Directory not found');
+        }
+        $node = $userFolder->get($cleanRel);
+        if (!$node instanceof Folder || !$node->isReadable()) {
+            throw new NotPermittedException('Directory is not readable');
+        }
+        return $node;
+    }
 
+    /**
+     * @return list<array{name: string, path: string}>
+     */
+    private function collectReadableSubdirectories(Folder $targetFolder, string $cleanRel): array
+    {
         $directories = [];
         foreach ($targetFolder->getDirectoryListing() as $child) {
             if (!$child instanceof Folder || !$child->isReadable()) {
@@ -253,10 +272,9 @@ class FolderConfigService
             if ($name === '' || str_starts_with($name, '.')) {
                 continue;
             }
-            $childPath = $cleanRel === '' ? '/' . $name : '/' . $cleanRel . '/' . $name;
             $directories[] = [
                 'name' => $name,
-                'path' => $childPath,
+                'path' => $cleanRel === '' ? '/' . $name : '/' . $cleanRel . '/' . $name,
             ];
         }
 
@@ -265,6 +283,14 @@ class FolderConfigService
             static fn (array $a, array $b): int => strnatcasecmp($a['name'], $b['name'])
         );
 
+        return $directories;
+    }
+
+    /**
+     * @return list<array{label: string, path: string}>
+     */
+    private function buildBrowseBreadcrumbs(string $cleanRel): array
+    {
         $breadcrumbs = [
             ['label' => 'Nextcloud', 'path' => '/'],
         ];
@@ -278,12 +304,7 @@ class FolderConfigService
                 ];
             }
         }
-
-        return [
-            'currentPath' => $currentPath,
-            'breadcrumbs' => $breadcrumbs,
-            'directories' => $directories,
-        ];
+        return $breadcrumbs;
     }
 
     private function buildRootKey(string $scope, string $userId, string $normalizedPath): string

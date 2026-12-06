@@ -5,21 +5,18 @@ declare(strict_types=1);
 namespace OCA\FolderVideoPlayer\Service;
 
 use OCA\FolderVideoPlayer\AppInfo\Application;
-use OCP\ICache;
 use OCP\ICacheFactory;
 use OCP\IConfig;
-use RuntimeException;
 
 class FfmpegService
 {
-    private const LOOPBACK_BLOCK_SIZE = 262144; // 256 KB
-    private const LOOPBACK_MEM_MAX_BLOCKS = 64; // 16 MB in-memory block cache
-    private const HEAD_CACHE_BYTES = 524288; // 512 KB header
-    private const TAIL_CACHE_BYTES = 2097152; // 2 MB tail/index
-    private const BLOCK_CACHE_TTL = 3600;
+    private const FFPROBE_ARG_PRINT_FORMAT = '-print_format';
+    private const FFPROBE_ARG_SHOW_FORMAT = '-show_format';
+    private const FFPROBE_ARG_SHOW_STREAMS = '-show_streams';
 
     /** @var null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} */
     private $commandRunner;
+    private LoopbackRangeProxy $loopbackProxy;
 
     /**
      * @param null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} $commandRunner
@@ -27,9 +24,11 @@ class FfmpegService
     public function __construct(
         private IConfig $config,
         ?callable $commandRunner = null,
-        private ?ICacheFactory $cacheFactory = null
+        ?ICacheFactory $cacheFactory = null,
+        ?LoopbackRangeProxy $loopbackProxy = null
     ) {
         $this->commandRunner = $commandRunner;
+        $this->loopbackProxy = $loopbackProxy ?? new LoopbackRangeProxy($cacheFactory);
     }
 
     public function isTranscodingEnabled(): bool
@@ -57,23 +56,14 @@ class FfmpegService
     public function probeLocalFile(string $localFilePath): array
     {
         if (!$this->isTranscodingEnabled()) {
-            throw new RuntimeException('FFmpeg transcoding is disabled by administrator');
+            throw new FfmpegProbeException('FFmpeg transcoding is disabled by administrator');
         }
 
-        $cmd = [
-            $this->getFfprobeBinary(),
-            '-v',
-            'quiet',
-            '-print_format',
-            'json',
-            '-show_format',
-            '-show_streams',
-            $localFilePath,
-        ];
+        $cmd = $this->buildFfprobeCommand($localFilePath);
 
         $res = $this->runCommand($cmd);
         if ($res['exitCode'] !== 0 || trim($res['stdout']) === '') {
-            throw new RuntimeException('Failed to probe media file with ffprobe');
+            throw new FfmpegProbeException('Failed to probe media file with ffprobe');
         }
 
         return $this->parseFfprobeJsonOutput($res['stdout']);
@@ -88,9 +78,51 @@ class FfmpegService
     public function probeStreamHeader($inputStream, int $headerBytes = 524288): array
     {
         if (!$this->isTranscodingEnabled()) {
-            throw new RuntimeException('FFmpeg transcoding is disabled by administrator');
+            throw new FfmpegProbeException('FFmpeg transcoding is disabled by administrator');
         }
 
+        $buffer = $this->readHeaderBuffer($inputStream, $headerBytes);
+        if ($buffer === '') {
+            throw new FfmpegProbeException('Unable to read media header for probing');
+        }
+
+        if ($this->commandRunner !== null) {
+            $res = ($this->commandRunner)($this->buildFfprobeCommand('pipe:0'));
+            return $this->parseFfprobeJsonOutput($res['stdout']);
+        }
+
+        $cmd = $this->buildFfprobeCommand('pipe:0');
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $process = @proc_open($cmd, $descriptors, $pipes);
+        if (!is_resource($process)) {
+            throw new FfmpegProbeException('Failed to start ffprobe process');
+        }
+
+        @fwrite($pipes[0], $buffer);
+        @fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        @fclose($pipes[1]);
+        @fclose($pipes[2]);
+        @proc_close($process);
+
+        if (trim($stdout) === '') {
+            throw new FfmpegProbeException('Failed to probe media stream with ffprobe');
+        }
+
+        return $this->parseFfprobeJsonOutput($stdout);
+    }
+
+    /**
+     * @param resource $inputStream
+     */
+    private function readHeaderBuffer($inputStream, int $headerBytes): string
+    {
         $buffer = '';
         $maxBytes = max(65536, $headerBytes);
         try {
@@ -107,58 +139,24 @@ class FfmpegService
             }
         }
 
-        if ($buffer === '') {
-            throw new RuntimeException('Unable to read media header for probing');
-        }
+        return $buffer;
+    }
 
-        if ($this->commandRunner !== null) {
-            $res = ($this->commandRunner)([
-                $this->getFfprobeBinary(),
-                '-v',
-                'quiet',
-                '-print_format',
-                'json',
-                '-show_format',
-                '-show_streams',
-                'pipe:0',
-            ]);
-            return $this->parseFfprobeJsonOutput($res['stdout']);
-        }
-
-        $cmd = [
+    /**
+     * @return list<string>
+     */
+    private function buildFfprobeCommand(string $target): array
+    {
+        return [
             $this->getFfprobeBinary(),
             '-v',
             'quiet',
-            '-print_format',
+            self::FFPROBE_ARG_PRINT_FORMAT,
             'json',
-            '-show_format',
-            '-show_streams',
-            'pipe:0',
+            self::FFPROBE_ARG_SHOW_FORMAT,
+            self::FFPROBE_ARG_SHOW_STREAMS,
+            $target,
         ];
-
-        $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-
-        $process = @proc_open($cmd, $descriptors, $pipes);
-        if (!is_resource($process)) {
-            throw new RuntimeException('Failed to start ffprobe process');
-        }
-
-        @fwrite($pipes[0], $buffer);
-        @fclose($pipes[0]);
-        $stdout = (string) stream_get_contents($pipes[1]);
-        @fclose($pipes[1]);
-        @fclose($pipes[2]);
-        @proc_close($process);
-
-        if (trim($stdout) === '') {
-            throw new RuntimeException('Failed to probe media stream with ffprobe');
-        }
-
-        return $this->parseFfprobeJsonOutput($stdout);
     }
 
     /**
@@ -168,30 +166,12 @@ class FfmpegService
     {
         $decoded = json_decode($jsonOutput, true);
         if (!is_array($decoded)) {
-            throw new RuntimeException('Invalid ffprobe JSON output');
+            throw new FfmpegProbeException('Invalid ffprobe JSON output');
         }
 
         $duration = isset($decoded['format']['duration']) ? max(0.0, (float) $decoded['format']['duration']) : 0.0;
-        $videoCodec = null;
-        $audioCodec = null;
-
-        if (isset($decoded['streams']) && is_array($decoded['streams'])) {
-            foreach ($decoded['streams'] as $stream) {
-                if (!is_array($stream)) {
-                    continue;
-                }
-                $type = (string) ($stream['codec_type'] ?? '');
-                $codec = isset($stream['codec_name']) ? (string) $stream['codec_name'] : null;
-                if ($type === 'video' && $videoCodec === null) {
-                    $videoCodec = $codec;
-                } elseif ($type === 'audio' && $audioCodec === null) {
-                    $audioCodec = $codec;
-                }
-                if ($duration <= 0.0 && isset($stream['duration']) && is_numeric($stream['duration'])) {
-                    $duration = max($duration, (float) $stream['duration']);
-                }
-            }
-        }
+        $streams = isset($decoded['streams']) && is_array($decoded['streams']) ? $decoded['streams'] : [];
+        [$videoCodec, $audioCodec, $duration] = $this->extractStreamMetadata($streams, $duration);
 
         return [
             'duration' => round($duration, 2),
@@ -199,6 +179,34 @@ class FfmpegService
             'audioCodec' => $audioCodec,
             'canTranscode' => true,
         ];
+    }
+
+    /**
+     * @param array<mixed> $streams
+     * @return array{0: ?string, 1: ?string, 2: float}
+     */
+    private function extractStreamMetadata(array $streams, float $duration): array
+    {
+        $videoCodec = null;
+        $audioCodec = null;
+
+        foreach ($streams as $stream) {
+            if (!is_array($stream)) {
+                continue;
+            }
+            $type = (string) ($stream['codec_type'] ?? '');
+            $codec = isset($stream['codec_name']) ? (string) $stream['codec_name'] : null;
+            if ($type === 'video' && $videoCodec === null) {
+                $videoCodec = $codec;
+            } elseif ($type === 'audio' && $audioCodec === null) {
+                $audioCodec = $codec;
+            }
+            if ($duration <= 0.0 && isset($stream['duration']) && is_numeric($stream['duration'])) {
+                $duration = max($duration, (float) $stream['duration']);
+            }
+        }
+
+        return [$videoCodec, $audioCodec, $duration];
     }
 
     /**
@@ -266,7 +274,14 @@ class FfmpegService
         ) {
             $server = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
             if (is_resource($server)) {
-                $this->transcodeViaLoopbackRange($inputStream, $fileSize, $startSeconds, $writer, $server, $cacheKeyPrefix);
+                $this->loopbackProxy->serve(
+                    $inputStream,
+                    $fileSize,
+                    $server,
+                    fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds),
+                    $writer,
+                    $cacheKeyPrefix
+                );
                 return;
             }
         }
@@ -290,72 +305,8 @@ class FfmpegService
         stream_set_blocking($pipes[1], false);
         stream_set_blocking($pipes[2], false);
 
-        $inBuf = '';
-        $eofIn = false;
-
         try {
-            while (true) {
-                if (connection_aborted() !== 0) {
-                    break;
-                }
-
-                if (!$eofIn && strlen($inBuf) < 131072) {
-                    $chunk = @fread($inputStream, 65536);
-                    if ($chunk === false || $chunk === '') {
-                        if (@feof($inputStream)) {
-                            $eofIn = true;
-                        }
-                    } else {
-                        $inBuf .= $chunk;
-                    }
-                }
-
-                if ($eofIn && $inBuf === '' && is_resource($pipes[0])) {
-                    @fclose($pipes[0]);
-                }
-
-                $readPipes = [];
-                if (is_resource($pipes[1]) && !@feof($pipes[1])) {
-                    $readPipes[] = $pipes[1];
-                }
-                if (is_resource($pipes[2]) && !@feof($pipes[2])) {
-                    $readPipes[] = $pipes[2];
-                }
-
-                $writePipes = ($inBuf !== '' && is_resource($pipes[0])) ? [$pipes[0]] : null;
-                $exceptPipes = null;
-
-                if ($readPipes === [] && $writePipes === null) {
-                    break;
-                }
-
-                $selected = @stream_select($readPipes, $writePipes, $exceptPipes, 0, 50000);
-                if ($selected === false) {
-                    break;
-                }
-
-                if ($writePipes !== null && in_array($pipes[0], $writePipes, true)) {
-                    $written = @fwrite($pipes[0], $inBuf);
-                    if ($written === false) {
-                        @fclose($pipes[0]);
-                        $inBuf = '';
-                        $eofIn = true;
-                    } elseif ($written > 0) {
-                        $inBuf = (string) substr($inBuf, $written);
-                    }
-                }
-
-                if (in_array($pipes[1], $readPipes, true)) {
-                    $outChunk = @fread($pipes[1], 65536);
-                    if ($outChunk !== false && $outChunk !== '') {
-                        $writer($outChunk);
-                    }
-                }
-
-                if (in_array($pipes[2], $readPipes, true)) {
-                    @fread($pipes[2], 65536);
-                }
-            }
+            $this->pumpPipeTranscode($inputStream, $pipes, $writer);
         } finally {
             foreach ([0, 1, 2] as $idx) {
                 if (isset($pipes[$idx]) && is_resource($pipes[$idx])) {
@@ -371,310 +322,108 @@ class FfmpegService
     }
 
     /**
-     * Streams a seekable Nextcloud resource to FFmpeg over an ephemeral 127.0.0.1 HTTP Range proxy
-     * so FFmpeg can perform fast demuxer/byte-range seeking without buffering the entire file.
-     *
      * @param resource $inputStream
-     * @param resource $server
+     * @param array<int, resource> $pipes
+     * @param callable(string): void $writer
      */
-    private function transcodeViaLoopbackRange($inputStream, int $fileSize, float $startSeconds, callable $writer, $server, ?string $cacheKeyPrefix = null): void
+    private function pumpPipeTranscode($inputStream, array $pipes, callable $writer): void
     {
-        $address = @stream_socket_get_name($server, false);
-        if (!is_string($address) || $address === '') {
-            @fclose($server);
-            @fclose($inputStream);
-            return;
-        }
+        $inBuf = '';
+        $eofIn = false;
 
-        $blockCache = null;
-        if ($cacheKeyPrefix !== null && $this->cacheFactory !== null) {
-            try {
-                $blockCache = $this->cacheFactory->createDistributed('ncvp_media_blocks');
-            } catch (\Throwable) {
-                $blockCache = null;
+        while (connection_aborted() === 0) {
+            [$inBuf, $eofIn] = $this->readNextInputBuffer($inputStream, $inBuf, $eofIn, $pipes[0]);
+
+            $readPipes = $this->collectOpenReadPipes($pipes);
+            $writePipes = ($inBuf !== '' && is_resource($pipes[0])) ? [$pipes[0]] : null;
+            if ($readPipes === [] && $writePipes === null) {
+                break;
             }
-        }
-        /** @var array<int, string> $memBlocks */
-        $memBlocks = [];
 
-        @stream_set_blocking($server, false);
-        $token = bin2hex(random_bytes(16));
-        $cmd = $this->buildTranscodeCommand('http://' . $address . '/' . $token, $startSeconds);
-        $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-
-        $process = @proc_open($cmd, $descriptors, $pipes);
-        if (!is_resource($process)) {
-            @fclose($server);
-            @fclose($inputStream);
-            return;
-        }
-
-        @fclose($pipes[0]);
-        @stream_set_blocking($pipes[1], false);
-        @stream_set_blocking($pipes[2], false);
-
-        /** @var array<int, array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool}> $clients */
-        $clients = [];
-
-        try {
-            while (true) {
-                if (connection_aborted() !== 0) {
-                    break;
-                }
-
-                $read = [$server];
-                if (is_resource($pipes[1]) && !@feof($pipes[1])) {
-                    $read[] = $pipes[1];
-                }
-                if (is_resource($pipes[2]) && !@feof($pipes[2])) {
-                    $read[] = $pipes[2];
-                }
-
-                $write = [];
-                foreach ($clients as $c) {
-                    if ($c['buf'] !== '' || $c['rem'] > 0) {
-                        $write[] = $c['sock'];
-                    } elseif (!$c['ready']) {
-                        $read[] = $c['sock'];
-                    }
-                }
-
-                if ($read === [$server] && $write === [] && (!is_resource($pipes[1]) || @feof($pipes[1]))) {
-                    break;
-                }
-
-                $writeParam = $write !== [] ? $write : null;
-                $except = null;
-                $selected = @stream_select($read, $writeParam, $except, 0, 50000);
-                if ($selected === false) {
-                    break;
-                }
-
-                if (in_array($server, $read, true)) {
-                    $clientSock = @stream_socket_accept($server, 0);
-                    if (is_resource($clientSock)) {
-                        @stream_set_blocking($clientSock, false);
-                        $clients[(int) $clientSock] = [
-                            'sock' => $clientSock,
-                            'req' => '',
-                            'buf' => '',
-                            'pos' => 0,
-                            'rem' => 0,
-                            'ready' => false,
-                        ];
-                    }
-                }
-
-                foreach ($clients as $cid => &$c) {
-                    if (in_array($c['sock'], $read, true)) {
-                        $data = @fread($c['sock'], 8192);
-                        if ($data === false || $data === '') {
-                            @fclose($c['sock']);
-                            unset($clients[$cid]);
-                            continue;
-                        }
-                        $c['req'] .= $data;
-                        if (str_contains($c['req'], "\r\n\r\n")) {
-                            $this->prepareLoopbackHttpResponse($c, $token, $fileSize);
-                        }
-                    }
-
-                    if ($writeParam !== null && in_array($c['sock'], $writeParam, true)) {
-                        if ($c['buf'] === '' && $c['rem'] > 0) {
-                            $chunk = $this->readCachedSeekableChunk(
-                                $inputStream,
-                                $c['pos'],
-                                min(131072, $c['rem']),
-                                $fileSize,
-                                $memBlocks,
-                                $blockCache,
-                                $cacheKeyPrefix
-                            );
-                            if ($chunk === '') {
-                                $c['rem'] = 0;
-                            } else {
-                                $c['buf'] = $chunk;
-                                $c['pos'] += strlen($chunk);
-                                $c['rem'] -= strlen($chunk);
-                            }
-                        }
-
-                        if ($c['buf'] !== '') {
-                            $written = @fwrite($c['sock'], $c['buf']);
-                            if ($written === false) {
-                                @fclose($c['sock']);
-                                unset($clients[$cid]);
-                                continue;
-                            }
-                            if ($written > 0) {
-                                $c['buf'] = (string) substr($c['buf'], $written);
-                            }
-                        }
-
-                        if ($c['buf'] === '' && $c['rem'] <= 0) {
-                            @fclose($c['sock']);
-                            unset($clients[$cid]);
-                        }
-                    }
-                }
-                unset($c);
-
-                if (is_resource($pipes[1]) && in_array($pipes[1], $read, true)) {
-                    $outChunk = @fread($pipes[1], 65536);
-                    if ($outChunk !== false && $outChunk !== '') {
-                        $writer($outChunk);
-                    }
-                }
-
-                if (is_resource($pipes[2]) && in_array($pipes[2], $read, true)) {
-                    @fread($pipes[2], 65536);
-                }
+            $exceptPipes = null;
+            if (@stream_select($readPipes, $writePipes, $exceptPipes, 0, 50000) === false) {
+                break;
             }
-        } finally {
-            foreach ($clients as $c) {
-                if (is_resource($c['sock'])) {
-                    @fclose($c['sock']);
-                }
-            }
-            foreach ([1, 2] as $idx) {
-                if (isset($pipes[$idx]) && is_resource($pipes[$idx])) {
-                    @fclose($pipes[$idx]);
-                }
-            }
-            @proc_terminate($process);
-            @proc_close($process);
-            @fclose($server);
-            if (is_resource($inputStream)) {
-                @fclose($inputStream);
-            }
+
+            [$inBuf, $eofIn] = $this->flushFfmpegStdin($pipes[0], $inBuf, $eofIn, $writePipes);
+            $this->drainFfmpegStdoutAndStderr($pipes, $readPipes, $writer);
         }
     }
 
     /**
-     * @param array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool} $client
+     * @param resource $inputStream
+     * @param mixed $stdinPipe
+     * @return array{0: string, 1: bool}
      */
-    private function prepareLoopbackHttpResponse(array &$client, string $expectedToken, int $fileSize): void
+    private function readNextInputBuffer($inputStream, string $inBuf, bool $eofIn, $stdinPipe): array
     {
-        $requestLines = explode("\r\n", $client['req']);
-        $firstLine = $requestLines[0] ?? '';
-        $parts = explode(' ', $firstLine);
-        $path = $parts[1] ?? '';
-
-        if (!hash_equals('/' . $expectedToken, $path)) {
-            $client['buf'] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            $client['rem'] = 0;
-            $client['ready'] = true;
-            $client['req'] = '';
-            return;
-        }
-
-        $start = 0;
-        $end = $fileSize - 1;
-        $hasRange = false;
-
-        if (preg_match('/^Range:\s*bytes=(\d+)-(\d*)/im', $client['req'], $matches) === 1) {
-            $hasRange = true;
-            $start = max(0, min($fileSize - 1, (int) $matches[1]));
-            if ($matches[2] !== '') {
-                $end = max($start, min($fileSize - 1, (int) $matches[2]));
+        if (!$eofIn && strlen($inBuf) < 131072) {
+            $chunk = @fread($inputStream, 65536);
+            if ($chunk === false || $chunk === '') {
+                $eofIn = @feof($inputStream);
+            } else {
+                $inBuf .= $chunk;
             }
         }
 
-        $length = max(0, $end - $start + 1);
-        $statusLine = $hasRange ? 'HTTP/1.1 206 Partial Content' : 'HTTP/1.1 200 OK';
-        $headers = $statusLine . "\r\n"
-            . "Content-Length: {$length}\r\n"
-            . "Accept-Ranges: bytes\r\n";
-        if ($hasRange) {
-            $headers .= "Content-Range: bytes {$start}-{$end}/{$fileSize}\r\n";
+        if ($eofIn && $inBuf === '' && is_resource($stdinPipe)) {
+            @fclose($stdinPipe);
         }
-        $headers .= "Connection: close\r\n\r\n";
 
-        $client['buf'] = $headers;
-        $client['pos'] = $start;
-        $client['rem'] = $length;
-        $client['ready'] = true;
-        $client['req'] = '';
+        return [$inBuf, $eofIn];
     }
 
     /**
-     * Reads a chunk at the given offset using an in-memory 256 KB block cache and distributed
-     * Nextcloud cache for header/tail index regions to avoid repeated SFTP round-trips.
-     *
-     * @param resource $inputStream
-     * @param array<int, string> $memBlocks
+     * @param array<int, resource> $pipes
+     * @return list<resource>
      */
-    private function readCachedSeekableChunk(
-        $inputStream,
-        int $offset,
-        int $length,
-        int $fileSize,
-        array &$memBlocks,
-        ?ICache $blockCache,
-        ?string $cacheKeyPrefix
-    ): string {
-        if ($offset >= $fileSize || $length <= 0) {
-            return '';
-        }
-
-        $blockIdx = intdiv($offset, self::LOOPBACK_BLOCK_SIZE);
-        $blockStart = $blockIdx * self::LOOPBACK_BLOCK_SIZE;
-        $inBlockOffset = $offset - $blockStart;
-
-        if (!isset($memBlocks[$blockIdx])) {
-            $blockData = null;
-            $isHeaderOrTail = $blockStart < self::HEAD_CACHE_BYTES
-                || $blockStart >= max(0, $fileSize - self::TAIL_CACHE_BYTES);
-            $distKey = ($blockCache !== null && $cacheKeyPrefix !== null && $isHeaderOrTail)
-                ? $cacheKeyPrefix . '_' . $blockIdx
-                : null;
-
-            if ($distKey !== null) {
-                $cached = $blockCache->get($distKey);
-                if (is_string($cached) && $cached !== '') {
-                    $blockData = $cached;
-                }
+    private function collectOpenReadPipes(array $pipes): array
+    {
+        $readPipes = [];
+        foreach ([1, 2] as $idx) {
+            if (isset($pipes[$idx]) && is_resource($pipes[$idx]) && !@feof($pipes[$idx])) {
+                $readPipes[] = $pipes[$idx];
             }
-
-            if ($blockData === null) {
-                @fseek($inputStream, $blockStart);
-                $toRead = min(self::LOOPBACK_BLOCK_SIZE, $fileSize - $blockStart);
-                $readData = '';
-                while (strlen($readData) < $toRead) {
-                    $part = @fread($inputStream, $toRead - strlen($readData));
-                    if ($part === false || $part === '') {
-                        break;
-                    }
-                    $readData .= $part;
-                }
-                if ($readData === '') {
-                    return '';
-                }
-                $blockData = $readData;
-                if ($distKey !== null) {
-                    $blockCache->set($distKey, $blockData, self::BLOCK_CACHE_TTL);
-                }
-            }
-
-            if (count($memBlocks) >= self::LOOPBACK_MEM_MAX_BLOCKS) {
-                $firstKey = array_key_first($memBlocks);
-                if ($firstKey !== null) {
-                    unset($memBlocks[$firstKey]);
-                }
-            }
-            $memBlocks[$blockIdx] = $blockData;
         }
+        return $readPipes;
+    }
 
-        $data = $memBlocks[$blockIdx];
-        if ($inBlockOffset >= strlen($data)) {
-            return '';
+    /**
+     * @param resource $stdinPipe
+     * @param null|list<resource> $writePipes
+     * @return array{0: string, 1: bool}
+     */
+    private function flushFfmpegStdin($stdinPipe, string $inBuf, bool $eofIn, ?array $writePipes): array
+    {
+        if ($writePipes !== null && in_array($stdinPipe, $writePipes, true)) {
+            $written = @fwrite($stdinPipe, $inBuf);
+            if ($written === false) {
+                @fclose($stdinPipe);
+                return ['', true];
+            }
+            if ($written > 0) {
+                $inBuf = (string) substr($inBuf, $written);
+            }
         }
+        return [$inBuf, $eofIn];
+    }
 
-        return (string) substr($data, $inBlockOffset, $length);
+    /**
+     * @param array<int, resource> $pipes
+     * @param list<resource> $readPipes
+     * @param callable(string): void $writer
+     */
+    private function drainFfmpegStdoutAndStderr(array $pipes, array $readPipes, callable $writer): void
+    {
+        if (isset($pipes[1]) && in_array($pipes[1], $readPipes, true)) {
+            $outChunk = @fread($pipes[1], 65536);
+            if ($outChunk !== false && $outChunk !== '') {
+                $writer($outChunk);
+            }
+        }
+        if (isset($pipes[2]) && in_array($pipes[2], $readPipes, true)) {
+            @fread($pipes[2], 65536);
+        }
     }
 
     /**

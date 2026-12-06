@@ -185,4 +185,70 @@ class PlaybackSessionServiceTest extends TestCase
         $this->assertSame('alice', $cleanedUser);
         $this->assertSame(10, $cleanedKeepId);
     }
+
+    public function testDifferentUsersMaintainIsolatedSessionsOverSharedGlobalRoot(): void
+    {
+        /** @var array<string, PlaybackSessionEntity> $byUser */
+        $byUser = [];
+        $nextId = 1;
+
+        $mapper = $this->createMock(PlaybackSessionMapper::class);
+        $mapper->method('findActiveForUser')->willReturn([]);
+        $mapper->method('findLatestForUser')->willReturnCallback(static function (string $uid) use (&$byUser): ?PlaybackSessionEntity {
+            return $byUser[$uid] ?? null;
+        });
+        $mapper->method('insert')->willReturnCallback(static function (PlaybackSessionEntity $e) use (&$byUser, &$nextId): PlaybackSessionEntity {
+            $e->setId($nextId++);
+            $byUser[$e->getUserId()] = $e;
+            return $e;
+        });
+        $mapper->method('update')->willReturnCallback(static function (PlaybackSessionEntity $e) use (&$byUser): PlaybackSessionEntity {
+            $byUser[$e->getUserId()] = $e;
+            return $e;
+        });
+        $mapper->method('findByToken')->willReturnCallback(static function (string $tok) use (&$byUser): ?PlaybackSessionEntity {
+            foreach ($byUser as $entity) {
+                if ($entity->getSessionToken() === $tok) {
+                    return $entity;
+                }
+            }
+            return null;
+        });
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')
+            ->willReturn([['id' => 'global1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']]);
+
+        $file = $this->createMock(File::class);
+        $folder = $this->createMock(Folder::class);
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')
+            ->willReturn(['root' => ['id' => 'global1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global'], 'rootFolder' => $folder, 'file' => $file, 'relativePath' => '/Shared.avi']);
+
+        $progressService = $this->createMock(ProgressService::class);
+        $progressService->method('getVideoProgress')->willReturnCallback(static fn (string $uid): ?array => match ($uid) {
+            'alice' => ['rootId' => 'global1', 'relativePath' => '/Shared.avi', 'currentTime' => 2400.0, 'duration' => 5000.0, 'progressRatio' => 0.48, 'completed' => false, 'updatedAt' => 100],
+            'bob' => ['rootId' => 'global1', 'relativePath' => '/Shared.avi', 'currentTime' => 120.0, 'duration' => 5000.0, 'progressRatio' => 0.024, 'completed' => false, 'updatedAt' => 101],
+            default => null,
+        });
+
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = ''): string => match ($key) {
+            'session_ttl_seconds' => '180',
+            'max_concurrent_sessions' => '0',
+            default => $def,
+        });
+
+        $service = new PlaybackSessionService($mapper, $folderService, $resolver, $progressService, $config);
+        $aliceSession = $service->startSession('alice', 'global1', '/Shared.avi', 'transcode');
+        $bobSession = $service->startSession('bob', 'global1', '/Shared.avi', 'transcode');
+
+        $this->assertNotSame($aliceSession['sessionToken'], $bobSession['sessionToken']);
+        $this->assertSame(2400.0, $aliceSession['progress']['currentTime']);
+        $this->assertSame(120.0, $bobSession['progress']['currentTime']);
+
+        // Bob cannot close or stream using Alice's session token
+        $this->expectException(NotPermittedException::class);
+        $service->validateStreamingSession('bob', $aliceSession['sessionToken'], 'global1', '/Shared.avi');
+    }
 }

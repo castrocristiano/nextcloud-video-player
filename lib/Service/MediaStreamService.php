@@ -37,44 +37,12 @@ class MediaStreamService
             ];
         }
 
-        if (!str_starts_with($trimmed, 'bytes=')) {
+        $parsed = $this->parseRangeHeader($trimmed, $safeSize);
+        if ($parsed === null) {
             return $this->unsatisfiableRange($safeSize, $baseHeaders);
         }
 
-        $rangeSpec = trim(substr($trimmed, 6));
-        // If multi-range is requested, take only or reject malformed
-        if (str_contains($rangeSpec, ',')) {
-            $rangeSpec = trim(explode(',', $rangeSpec)[0]);
-        }
-
-        if (!preg_match('/^(\d*)-(\d*)$/', $rangeSpec, $matches)) {
-            return $this->unsatisfiableRange($safeSize, $baseHeaders);
-        }
-
-        $startStr = $matches[1];
-        $endStr = $matches[2];
-
-        if ($startStr === '' && $endStr === '') {
-            return $this->unsatisfiableRange($safeSize, $baseHeaders);
-        }
-
-        if ($startStr === '') {
-            // Suffix range: bytes=-500
-            $suffixLength = (int) $endStr;
-            if ($suffixLength <= 0) {
-                return $this->unsatisfiableRange($safeSize, $baseHeaders);
-            }
-            $start = max(0, $safeSize - $suffixLength);
-            $end = $safeSize - 1;
-        } else {
-            $start = (int) $startStr;
-            $end = $endStr === '' ? ($safeSize - 1) : min($safeSize - 1, (int) $endStr);
-        }
-
-        if ($start < 0 || $start >= $safeSize || $end < $start) {
-            return $this->unsatisfiableRange($safeSize, $baseHeaders);
-        }
-
+        [$start, $end] = $parsed;
         $length = ($end - $start) + 1;
         $baseHeaders['Content-Range'] = "bytes {$start}-{$end}/{$safeSize}";
         $baseHeaders['Content-Length'] = (string) $length;
@@ -86,6 +54,47 @@ class MediaStreamService
             'length' => $length,
             'headers' => $baseHeaders,
         ];
+    }
+
+    /**
+     * @return null|array{0: int, 1: int}
+     */
+    private function parseRangeHeader(string $trimmedHeader, int $safeSize): ?array
+    {
+        if (!str_starts_with($trimmedHeader, 'bytes=')) {
+            return null;
+        }
+
+        $rangeSpec = trim(substr($trimmedHeader, 6));
+        if (str_contains($rangeSpec, ',')) {
+            $rangeSpec = trim(explode(',', $rangeSpec)[0]);
+        }
+
+        if (!preg_match('/^(\d*)-(\d*)$/', $rangeSpec, $matches) || ($matches[1] === '' && $matches[2] === '')) {
+            return null;
+        }
+
+        return $this->computeRangeBounds($matches[1], $matches[2], $safeSize);
+    }
+
+    /**
+     * @return null|array{0: int, 1: int}
+     */
+    private function computeRangeBounds(string $startStr, string $endStr, int $safeSize): ?array
+    {
+        if ($startStr === '') {
+            $suffixLength = (int) $endStr;
+            if ($suffixLength <= 0) {
+                return null;
+            }
+            $start = max(0, $safeSize - $suffixLength);
+            $end = $safeSize - 1;
+        } else {
+            $start = (int) $startStr;
+            $end = $endStr === '' ? ($safeSize - 1) : min($safeSize - 1, (int) $endStr);
+        }
+
+        return ($start >= 0 && $start < $safeSize && $end >= $start) ? [$start, $end] : null;
     }
 
     /**

@@ -37,39 +37,37 @@ class SessionController extends Controller
     public function start(): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            $rootId = (string) $this->request->getParam('rootId', '');
+            $path = (string) $this->request->getParam('path', '');
+            $streamMode = (string) $this->request->getParam('streamMode', 'direct');
+            $userAgent = $this->request->getHeader('User-Agent');
+
+            try {
+                $session = $this->sessionService->startSession(
+                    $userId,
+                    $rootId,
+                    $path,
+                    $streamMode,
+                    $userAgent !== '' ? $userAgent : null
+                );
+                $response = new DataResponse($session, Http::STATUS_CREATED);
+            } catch (ConcurrentSessionLimitException $e) {
+                $response = new DataResponse([
+                    'error' => [
+                        'message' => $this->l10n->t($e->getMessage()),
+                        'maxConcurrentSessions' => $e->getMaxConcurrentSessions(),
+                        'activeSessions' => $e->getActiveSessions(),
+                    ],
+                ], Http::STATUS_TOO_MANY_REQUESTS);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
 
-        $rootId = (string) $this->request->getParam('rootId', '');
-        $path = (string) $this->request->getParam('path', '');
-        $streamMode = (string) $this->request->getParam('streamMode', 'direct');
-        $userAgent = $this->request->getHeader('User-Agent');
-
-        try {
-            $session = $this->sessionService->startSession(
-                $userId,
-                $rootId,
-                $path,
-                $streamMode,
-                $userAgent !== '' ? $userAgent : null
-            );
-            return new DataResponse($session, Http::STATUS_CREATED);
-        } catch (ConcurrentSessionLimitException $e) {
-            return new DataResponse([
-                'error' => [
-                    'message' => $this->l10n->t($e->getMessage()),
-                    'maxConcurrentSessions' => $e->getMaxConcurrentSessions(),
-                    'activeSessions' => $e->getActiveSessions(),
-                ],
-            ], Http::STATUS_TOO_MANY_REQUESTS);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
-        }
+        return $response;
     }
 
     /**
@@ -99,32 +97,30 @@ class SessionController extends Controller
     public function heartbeat(string $token): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            $position = $this->request->getParam('currentTime');
+            $duration = $this->request->getParam('duration');
+            $status = (string) $this->request->getParam('status', 'active');
+            $completed = filter_var($this->request->getParam('completed', false), FILTER_VALIDATE_BOOLEAN);
+
+            try {
+                $result = $this->sessionService->heartbeat(
+                    $userId,
+                    $token,
+                    is_numeric($position) ? (float) $position : null,
+                    is_numeric($duration) ? (float) $duration : null,
+                    $status,
+                    $completed
+                );
+                $response = new DataResponse($result);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
 
-        $position = $this->request->getParam('currentTime');
-        $duration = $this->request->getParam('duration');
-        $status = (string) $this->request->getParam('status', 'active');
-        $completed = filter_var($this->request->getParam('completed', false), FILTER_VALIDATE_BOOLEAN);
-
-        try {
-            $result = $this->sessionService->heartbeat(
-                $userId,
-                $token,
-                is_numeric($position) ? (float) $position : null,
-                is_numeric($duration) ? (float) $duration : null,
-                $status,
-                $completed
-            );
-            return new DataResponse($result);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
-        }
+        return $response;
     }
 
     /**
@@ -148,30 +144,38 @@ class SessionController extends Controller
     private function handleClose(string $token): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            $position = $this->request->getParam('currentTime');
+            $duration = $this->request->getParam('duration');
+            $completed = filter_var($this->request->getParam('completed', false), FILTER_VALIDATE_BOOLEAN);
+
+            try {
+                $result = $this->sessionService->closeSession(
+                    $userId,
+                    $token,
+                    is_numeric($position) ? (float) $position : null,
+                    is_numeric($duration) ? (float) $duration : null,
+                    $completed
+                );
+                $response = new DataResponse($result);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
 
-        $position = $this->request->getParam('currentTime');
-        $duration = $this->request->getParam('duration');
-        $completed = filter_var($this->request->getParam('completed', false), FILTER_VALIDATE_BOOLEAN);
+        return $response;
+    }
 
-        try {
-            $result = $this->sessionService->closeSession(
-                $userId,
-                $token,
-                is_numeric($position) ? (float) $position : null,
-                is_numeric($duration) ? (float) $duration : null,
-                $completed
-            );
-            return new DataResponse($result);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
-        }
+    private function mapDomainException(InvalidArgumentException|NotPermittedException|NotFoundException $e): DataResponse
+    {
+        $status = match (true) {
+            $e instanceof NotPermittedException => Http::STATUS_FORBIDDEN,
+            $e instanceof NotFoundException => Http::STATUS_NOT_FOUND,
+            default => Http::STATUS_BAD_REQUEST,
+        };
+        return $this->errorResponse($this->l10n->t($e->getMessage()), $status);
     }
 
     private function requireAuthenticatedUserId(): string|DataResponse

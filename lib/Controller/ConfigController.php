@@ -84,26 +84,24 @@ class ConfigController extends Controller
     public function addUserRoots(): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
-        }
+        $response = $userId instanceof DataResponse ? $userId : null;
 
         $paths = $this->request->getParam('paths', []);
-        if (!is_array($paths)) {
-            return $this->errorResponse($this->l10n->t('Invalid paths list'), Http::STATUS_BAD_REQUEST);
+        if ($response === null && !is_array($paths)) {
+            $response = $this->errorResponse($this->l10n->t('Invalid paths list'), Http::STATUS_BAD_REQUEST);
         }
 
-        try {
-            $stringPaths = array_values(array_map('strval', $paths));
-            $roots = $this->folderConfigService->addUserFolders($userId, $stringPaths);
-            return new DataResponse(['roots' => $roots], Http::STATUS_CREATED);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
+        if ($response === null) {
+            try {
+                $stringPaths = array_values(array_map('strval', $paths));
+                $roots = $this->folderConfigService->addUserFolders($userId, $stringPaths);
+                $response = new DataResponse(['roots' => $roots], Http::STATUS_CREATED);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
+
+        return $response;
     }
 
     /**
@@ -113,20 +111,18 @@ class ConfigController extends Controller
     public function removeUserRoot(string $rootId): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            try {
+                $roots = $this->folderConfigService->removeUserFolder($userId, $rootId);
+                $response = new DataResponse(['roots' => $roots]);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
 
-        try {
-            $roots = $this->folderConfigService->removeUserFolder($userId, $rootId);
-            return new DataResponse(['roots' => $roots]);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
-        }
+        return $response;
     }
 
     /**
@@ -138,21 +134,29 @@ class ConfigController extends Controller
     public function browseUserFolders(): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            $path = (string) $this->request->getParam('path', '');
+            try {
+                $listing = $this->folderConfigService->browseUserDirectories($userId, $path);
+                $response = new DataResponse($listing);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
 
-        $path = (string) $this->request->getParam('path', '');
-        try {
-            $listing = $this->folderConfigService->browseUserDirectories($userId, $path);
-            return new DataResponse($listing);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
-        }
+        return $response;
+    }
+
+    private function mapDomainException(InvalidArgumentException|NotPermittedException|NotFoundException $e): DataResponse
+    {
+        $status = match (true) {
+            $e instanceof NotPermittedException => Http::STATUS_FORBIDDEN,
+            $e instanceof NotFoundException => Http::STATUS_NOT_FOUND,
+            default => Http::STATUS_BAD_REQUEST,
+        };
+        return $this->errorResponse($this->l10n->t($e->getMessage()), $status);
     }
 
     private function requireAuthenticatedUserId(): string|DataResponse

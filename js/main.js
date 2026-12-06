@@ -9,80 +9,81 @@ function interpolate(template, vars = {}) {
     return template;
   }
   return String(template).replace(/\{(\w+)\}/g, (match, key) => {
-    return Object.prototype.hasOwnProperty.call(vars, key)
-      ? String(vars[key])
-      : match;
+    return Object.hasOwn(vars, key) ? String(vars[key]) : match;
   });
 }
 
-function translate(text, vars = {}) {
-  if (typeof window !== "undefined") {
-    if (typeof window.t === "function") {
-      const translated = window.t(APP_ID, text, vars);
-      if (typeof translated === "string" && translated.length > 0) {
-        return interpolate(translated, vars);
-      }
-    }
-    if (
-      typeof window.OC !== "undefined" &&
-      window.OC?.L10N &&
-      typeof window.OC.L10N.translate === "function"
-    ) {
-      const translated = window.OC.L10N.translate(APP_ID, text, vars);
-      if (typeof translated === "string" && translated.length > 0) {
-        return interpolate(translated, vars);
-      }
+function tryBrowserTranslate(text, vars) {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  if (typeof window.t === "function") {
+    const translated = window.t(APP_ID, text, vars);
+    if (typeof translated === "string" && translated.length > 0) {
+      return interpolate(translated, vars);
     }
   }
-  return interpolate(text, vars);
+  if (window.OC?.L10N && typeof window.OC.L10N.translate === "function") {
+    const translated = window.OC.L10N.translate(APP_ID, text, vars);
+    if (typeof translated === "string" && translated.length > 0) {
+      return interpolate(translated, vars);
+    }
+  }
+  return null;
+}
+
+function translate(text, vars = {}) {
+  return tryBrowserTranslate(text, vars) ?? interpolate(text, vars);
+}
+
+function tryBrowserPlural(singular, plural, safeCount, mergedVars) {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  if (typeof window.n === "function") {
+    const translated = window.n(APP_ID, singular, plural, safeCount, mergedVars);
+    if (typeof translated === "string" && translated.length > 0) {
+      return interpolate(translated, mergedVars);
+    }
+  }
+  if (window.OC?.L10N && typeof window.OC.L10N.translatePlural === "function") {
+    const translated = window.OC.L10N.translatePlural(
+      APP_ID,
+      singular,
+      plural,
+      safeCount,
+      mergedVars
+    );
+    if (typeof translated === "string" && translated.length > 0) {
+      return interpolate(translated, mergedVars);
+    }
+  }
+  return null;
 }
 
 function translatePlural(singular, plural, count, vars = {}) {
   const safeCount = Number.isFinite(Number(count)) ? Number(count) : 0;
   const mergedVars = { count: safeCount, ...vars };
 
-  if (typeof window !== "undefined") {
-    if (typeof window.n === "function") {
-      const translated = window.n(APP_ID, singular, plural, safeCount, mergedVars);
-      if (typeof translated === "string" && translated.length > 0) {
-        return interpolate(translated, mergedVars);
-      }
-    }
-    if (
-      typeof window.OC !== "undefined" &&
-      window.OC?.L10N &&
-      typeof window.OC.L10N.translatePlural === "function"
-    ) {
-      const translated = window.OC.L10N.translatePlural(
-        APP_ID,
-        singular,
-        plural,
-        safeCount,
-        mergedVars
-      );
-      if (typeof translated === "string" && translated.length > 0) {
-        return interpolate(translated, mergedVars);
-      }
-    }
+  const browserResult = tryBrowserPlural(singular, plural, safeCount, mergedVars);
+  if (browserResult !== null) {
+    return browserResult;
   }
 
   const chosen = safeCount === 1 ? singular : plural;
-  return interpolate(chosen.replace(/%n/g, String(safeCount)), mergedVars);
+  return interpolate(chosen.replaceAll("%n", String(safeCount)), mergedVars);
 }
 
 function getLocale() {
   if (typeof window !== "undefined") {
-    if (
-      typeof window.OC !== "undefined" &&
-      typeof window.OC.getLocale === "function"
-    ) {
+    if (window.OC !== undefined && typeof window.OC.getLocale === "function") {
       const loc = window.OC.getLocale();
       if (loc && typeof loc === "string") {
-        return loc.replace(/_/g, "-");
+        return loc.replaceAll("_", "-");
       }
     }
     if (typeof document !== "undefined" && document.documentElement?.lang) {
-      return document.documentElement.lang.replace(/_/g, "-");
+      return document.documentElement.lang.replaceAll("_", "-");
     }
   }
   return "en";
@@ -283,8 +284,14 @@ function computeProgressEntry(videoId, currentTime, duration, forceCompleted = f
 }
 
   // --- js/modules/state.js ---
-const PREFS_CACHE_KEY = "ncvp:prefs";
+const LEGACY_PREFS_CACHE_KEY = "ncvp:prefs";
+const PREFS_CACHE_PREFIX = "ncvp:prefs:";
 const PROGRESS_CACHE_PREFIX = "ncvp:progress:";
+
+function getPrefsCacheKey(userId = "") {
+  const cleanUser = String(userId || "").trim();
+  return cleanUser ? `${PREFS_CACHE_PREFIX}${cleanUser}` : null;
+}
 
 function getDefaultPreferences() {
   return {
@@ -300,9 +307,10 @@ function getDefaultPreferences() {
   };
 }
 
-function createAppState() {
+function createAppState(initialUserId = "") {
+  const userId = String(initialUserId || "").trim();
   return {
-    userId: "",
+    userId,
     roots: [],
     lastWatched: null,
     capabilities: { ffmpegEnabled: false },
@@ -313,7 +321,7 @@ function createAppState() {
     videos: [],
     searchQuery: "",
     isSearching: false,
-    prefs: loadCachedPreferences(),
+    prefs: loadCachedPreferences(userId),
     progressByVideoId: new Map(),
     // Player state
     currentVideoIndex: -1,
@@ -331,10 +339,17 @@ function createAppState() {
   };
 }
 
-function loadCachedPreferences() {
+function loadCachedPreferences(userId = "") {
   const defaults = getDefaultPreferences();
   try {
-    const raw = localStorage.getItem(PREFS_CACHE_KEY);
+    if (localStorage.getItem(LEGACY_PREFS_CACHE_KEY) !== null) {
+      localStorage.removeItem(LEGACY_PREFS_CACHE_KEY);
+    }
+    const cacheKey = getPrefsCacheKey(userId);
+    if (!cacheKey) {
+      return defaults;
+    }
+    const raw = localStorage.getItem(cacheKey);
     if (!raw) {
       return defaults;
     }
@@ -365,9 +380,13 @@ function loadCachedPreferences() {
   }
 }
 
-function cachePreferencesLocally(prefs) {
+function cachePreferencesLocally(prefs, userId = "") {
   try {
-    localStorage.setItem(PREFS_CACHE_KEY, JSON.stringify(prefs));
+    const cacheKey = getPrefsCacheKey(userId);
+    if (!cacheKey) {
+      return;
+    }
+    localStorage.setItem(cacheKey, JSON.stringify(prefs));
   } catch {
     // Ignore storage quota errors
   }
@@ -381,7 +400,7 @@ async function syncPreferencesFromServer(state) {
         ...getDefaultPreferences(),
         ...data.preferences,
       };
-      cachePreferencesLocally(state.prefs);
+      cachePreferencesLocally(state.prefs, state.userId);
     }
   } catch {
     // Keep cached preferences on offline/error
@@ -394,7 +413,7 @@ async function savePreferencesToServer(state, partialPrefs = {}) {
     ...state.prefs,
     ...partialPrefs,
   };
-  cachePreferencesLocally(state.prefs);
+  cachePreferencesLocally(state.prefs, state.userId);
 
   try {
     const data = await apiPut("/api/v1/preferences", state.prefs);
@@ -403,7 +422,7 @@ async function savePreferencesToServer(state, partialPrefs = {}) {
         ...state.prefs,
         ...data.preferences,
       };
-      cachePreferencesLocally(state.prefs);
+      cachePreferencesLocally(state.prefs, state.userId);
     }
   } catch {
     // Keep optimistic update
@@ -614,7 +633,7 @@ function renderContinueWatching(dom, state, onResumeLastWatched) {
     return;
   }
   const lw = state.lastWatched;
-  if (!lw || !lw.rootId || !lw.relativePath) {
+  if (!lw?.rootId || !lw.relativePath) {
     dom.continueWatchingBanner.classList.add("hidden");
     return;
   }
@@ -692,32 +711,132 @@ function renderBreadcrumbs(dom, state, onNavigatePath) {
   });
 }
 
+function renderFoldersSection(dom, state, folders, onOpenFolder) {
+  if (!dom.foldersSection || !dom.foldersGrid || !dom.foldersCount) {
+    return;
+  }
+  dom.foldersGrid.innerHTML = "";
+  dom.foldersCount.textContent = String(folders.length);
+  if (folders.length === 0 || state.isSearching) {
+    dom.foldersSection.classList.add("hidden");
+    return;
+  }
+  dom.foldersSection.classList.remove("hidden");
+  for (const folder of folders) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "ncvp-folder-card";
+    const title = document.createElement("strong");
+    title.textContent = folder.name;
+    card.appendChild(title);
+    card.addEventListener("click", () => onOpenFolder(folder.relativePath));
+    dom.foldersGrid.appendChild(card);
+  }
+}
+
+function createVideoCard(video, index, state, onPlayVideo) {
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "ncvp-video-card";
+
+  const thumbWrap = document.createElement("div");
+  thumbWrap.className = "ncvp-video-thumb-wrap";
+
+  const img = document.createElement("img");
+  img.className = "ncvp-video-thumb";
+  img.loading = "lazy";
+  img.alt = video.title || video.name;
+  img.src = buildAppUrl(`/api/v1/thumb/${encodeURIComponent(video.rootId)}`, {
+    path: video.relativePath,
+  });
+  thumbWrap.appendChild(img);
+
+  const prog = getVideoProgress(state, video);
+  if (prog && !prog.completed && prog.progressRatio > 0) {
+    const barWrap = document.createElement("div");
+    barWrap.className = "ncvp-progress-bar-wrap";
+    const fill = document.createElement("div");
+    fill.className = "ncvp-progress-bar-fill";
+    fill.style.width = `${Math.round(prog.progressRatio * 100)}%`;
+    barWrap.appendChild(fill);
+    thumbWrap.appendChild(barWrap);
+  }
+
+  const body = document.createElement("div");
+  body.className = "ncvp-video-body";
+
+  const h3 = document.createElement("h3");
+  h3.className = "ncvp-video-title";
+  h3.textContent = video.name;
+  body.appendChild(h3);
+
+  const meta = document.createElement("div");
+  meta.className = "ncvp-video-meta";
+  const sizeSpan = document.createElement("span");
+  sizeSpan.textContent = formatBytes(video.size);
+  meta.appendChild(sizeSpan);
+
+  const dateStr = formatDate(video.modifiedAt);
+  if (dateStr) {
+    const dateSpan = document.createElement("span");
+    dateSpan.textContent = dateStr;
+    meta.appendChild(dateSpan);
+  }
+
+  if (state.isSearching && video.rootLabel) {
+    const locSpan = document.createElement("span");
+    locSpan.textContent = `${video.rootLabel}:${video.folderPath || "/"}`;
+    meta.appendChild(locSpan);
+  }
+
+  body.appendChild(meta);
+  card.appendChild(thumbWrap);
+  card.appendChild(body);
+  card.addEventListener("click", () => onPlayVideo(index));
+  return card;
+}
+
+function renderCatalogEmptyState(dom, state, folders, videos) {
+  if (!dom.emptyState) {
+    return;
+  }
+  const isEmpty =
+    (state.isSearching && videos.length === 0) ||
+    (!state.isSearching && folders.length === 0 && videos.length === 0);
+
+  if (!isEmpty) {
+    dom.emptyState.classList.add("hidden");
+    return;
+  }
+
+  dom.emptyState.classList.remove("hidden");
+  if (state.roots.length === 0) {
+    dom.emptyTitle.textContent = t("No library folders configured");
+    dom.emptyDescription.textContent = t(
+      "Select one or more Nextcloud folders to start browsing and watching your videos."
+    );
+    dom.emptyResetSearchBtn?.classList.add("hidden");
+  } else if (state.isSearching) {
+    dom.emptyTitle.textContent = t("No matching videos found");
+    dom.emptyDescription.textContent = t(
+      "No videos matched your search term across the configured folders."
+    );
+    dom.emptyResetSearchBtn?.classList.remove("hidden");
+  } else {
+    dom.emptyTitle.textContent = t("This folder has no videos");
+    dom.emptyDescription.textContent = t(
+      "Choose another folder or add more folders to your library."
+    );
+    dom.emptyResetSearchBtn?.classList.add("hidden");
+  }
+}
+
 function renderCatalog(dom, state, { onOpenFolder, onPlayVideo }) {
   const folders = state.folders || [];
   const videos = state.videos || [];
 
-  // Folders section
-  if (dom.foldersSection && dom.foldersGrid && dom.foldersCount) {
-    dom.foldersGrid.innerHTML = "";
-    dom.foldersCount.textContent = String(folders.length);
-    if (folders.length === 0 || state.isSearching) {
-      dom.foldersSection.classList.add("hidden");
-    } else {
-      dom.foldersSection.classList.remove("hidden");
-      for (const folder of folders) {
-        const card = document.createElement("button");
-        card.type = "button";
-        card.className = "ncvp-folder-card";
-        const title = document.createElement("strong");
-        title.textContent = folder.name;
-        card.appendChild(title);
-        card.addEventListener("click", () => onOpenFolder(folder.relativePath));
-        dom.foldersGrid.appendChild(card);
-      }
-    }
-  }
+  renderFoldersSection(dom, state, folders, onOpenFolder);
 
-  // Videos section
   if (dom.videosSection && dom.videosGrid && dom.videosCount) {
     dom.videosGrid.innerHTML = "";
     dom.videosCount.textContent = String(videos.length);
@@ -726,101 +845,12 @@ function renderCatalog(dom, state, { onOpenFolder, onPlayVideo }) {
     } else {
       dom.videosSection.classList.remove("hidden");
       videos.forEach((video, index) => {
-        const card = document.createElement("button");
-        card.type = "button";
-        card.className = "ncvp-video-card";
-
-        const thumbWrap = document.createElement("div");
-        thumbWrap.className = "ncvp-video-thumb-wrap";
-
-        const img = document.createElement("img");
-        img.className = "ncvp-video-thumb";
-        img.loading = "lazy";
-        img.alt = video.title || video.name;
-        img.src = buildAppUrl(`/api/v1/thumb/${encodeURIComponent(video.rootId)}`, {
-          path: video.relativePath,
-        });
-        thumbWrap.appendChild(img);
-
-        const prog = getVideoProgress(state, video);
-        if (prog && !prog.completed && prog.progressRatio > 0) {
-          const barWrap = document.createElement("div");
-          barWrap.className = "ncvp-progress-bar-wrap";
-          const fill = document.createElement("div");
-          fill.className = "ncvp-progress-bar-fill";
-          fill.style.width = `${Math.round(prog.progressRatio * 100)}%`;
-          barWrap.appendChild(fill);
-          thumbWrap.appendChild(barWrap);
-        }
-
-        const body = document.createElement("div");
-        body.className = "ncvp-video-body";
-
-        const h3 = document.createElement("h3");
-        h3.className = "ncvp-video-title";
-        h3.textContent = video.name;
-        body.appendChild(h3);
-
-        const meta = document.createElement("div");
-        meta.className = "ncvp-video-meta";
-        const sizeSpan = document.createElement("span");
-        sizeSpan.textContent = formatBytes(video.size);
-        meta.appendChild(sizeSpan);
-
-        const dateStr = formatDate(video.modifiedAt);
-        if (dateStr) {
-          const dateSpan = document.createElement("span");
-          dateSpan.textContent = dateStr;
-          meta.appendChild(dateSpan);
-        }
-
-        if (state.isSearching && video.rootLabel) {
-          const locSpan = document.createElement("span");
-          locSpan.textContent = `${video.rootLabel}:${video.folderPath || "/"}`;
-          meta.appendChild(locSpan);
-        }
-
-        body.appendChild(meta);
-        card.appendChild(thumbWrap);
-        card.appendChild(body);
-
-        card.addEventListener("click", () => onPlayVideo(index));
-        dom.videosGrid.appendChild(card);
+        dom.videosGrid.appendChild(createVideoCard(video, index, state, onPlayVideo));
       });
     }
   }
 
-  // Empty state
-  if (dom.emptyState) {
-    const isEmpty =
-      (state.isSearching && videos.length === 0) ||
-      (!state.isSearching && folders.length === 0 && videos.length === 0);
-
-    if (!isEmpty) {
-      dom.emptyState.classList.add("hidden");
-    } else {
-      dom.emptyState.classList.remove("hidden");
-      if (state.roots.length === 0) {
-        dom.emptyTitle.textContent = t("No library folders configured");
-        dom.emptyDescription.textContent = t(
-          "Select one or more Nextcloud folders to start browsing and watching your videos."
-        );
-        dom.emptyResetSearchBtn?.classList.add("hidden");
-      } else if (state.isSearching) {
-        dom.emptyTitle.textContent = t("No matching videos found");
-        dom.emptyDescription.textContent = t(
-          "No videos matched your search term across the configured folders."
-        );
-        dom.emptyResetSearchBtn?.classList.remove("hidden");
-      } else {
-        dom.emptyTitle.textContent = t("This folder has no videos");
-        dom.emptyDescription.textContent = t(
-          "Choose another folder or add more folders to your library."
-        );
-        dom.emptyResetSearchBtn?.classList.add("hidden");
-      }
-    }
-  }
+  renderCatalogEmptyState(dom, state, folders, videos);
 }
 
   // --- js/modules/picker.js ---
@@ -993,7 +1023,7 @@ function requiresImmediateTranscode(filename) {
   if (parts.length < 2) {
     return false;
   }
-  const ext = parts[parts.length - 1];
+  const ext = parts.at(-1);
   return TRANSCODE_EXTENSIONS.has(ext);
 }
 
@@ -1149,12 +1179,10 @@ class VideoPlayerController {
 
     dom.videoElement.addEventListener("loadedmetadata", () => {
       const dur = Number(dom.videoElement.duration);
-      if (Number.isFinite(dur) && dur > 0 && !state.isTranscodedStream) {
-        this.applyTotalDuration(dur);
-      } else if (
+      if (
         Number.isFinite(dur) &&
         dur > 0 &&
-        state.totalDuration <= 0
+        (!state.isTranscodedStream || state.totalDuration <= 0)
       ) {
         this.applyTotalDuration(dur);
       }
@@ -1253,19 +1281,8 @@ class VideoPlayerController {
     document.addEventListener("keydown", (e) => this.handleKeyDown(e));
   }
 
-  async openVideoByIndex(index) {
+  resetPlayerUiForVideo(video, index, totalVideos) {
     const { dom, state } = this;
-    const videos = state.videos || [];
-    if (index < 0 || index >= videos.length) {
-      return;
-    }
-
-    this.cancelAutoplayCountdown();
-    this.cancelPendingSeek();
-    this.pendingDirectResume = false;
-    this.setLoadingSpinner(true);
-    this.applySubtitleScale(state.prefs?.subtitleScale ?? 1.0);
-    const video = videos[index];
     state.currentVideoIndex = index;
     state.currentVideo = video;
     state.transcodeBaseOffset = 0;
@@ -1276,7 +1293,6 @@ class VideoPlayerController {
     if (dom.subSyncLabel) {
       dom.subSyncLabel.textContent = "0.0s";
     }
-
     if (dom.currentTimeLabel) {
       dom.currentTimeLabel.textContent = "00:00";
     }
@@ -1286,16 +1302,6 @@ class VideoPlayerController {
     if (dom.seekSlider) {
       dom.seekSlider.value = "0";
       dom.seekSlider.max = "100";
-    }
-
-    const useTranscodeImmediately =
-      Boolean(state.capabilities?.ffmpegEnabled) &&
-      requiresImmediateTranscode(video.name);
-    state.isTranscodedStream = useTranscodeImmediately;
-
-    let savedProgress = getVideoProgress(state, video);
-    if (savedProgress && Number(savedProgress.duration) > 0) {
-      this.applyTotalDuration(Number(savedProgress.duration));
     }
 
     dom.playerErrorBanner?.classList.add("hidden");
@@ -1312,47 +1318,58 @@ class VideoPlayerController {
       dom.prevVideoBtn.disabled = index <= 0;
     }
     if (dom.nextVideoBtn) {
-      dom.nextVideoBtn.disabled = index >= videos.length - 1;
+      dom.nextVideoBtn.disabled = index >= totalVideos - 1;
     }
+  }
 
-    if (state.capabilities?.ffmpegEnabled) {
-      this.probeVideoDuration(video);
+  applyResumeUiState(savedProgress, useTranscodeImmediately) {
+    const { dom, state } = this;
+    if (!savedProgress || savedProgress.completed || savedProgress.currentTime <= 3) {
+      return 0;
     }
-
-    // Start tracked playback session on the server
-    const streamMode = useTranscodeImmediately ? "transcode" : "direct";
-    const sessionResp = await this.sessionManager.startSession(video, streamMode);
-    const sessionToken = sessionResp.sessionToken;
-    savedProgress = sessionResp?.progress || getVideoProgress(state, video) || savedProgress;
-    if (savedProgress && Number(savedProgress.duration) > 0) {
-      this.applyTotalDuration(Number(savedProgress.duration));
-    }
-
     let initialStartOffset = 0;
-    if (
-      savedProgress &&
-      !savedProgress.completed &&
-      savedProgress.currentTime > 3
-    ) {
-      if (useTranscodeImmediately) {
-        initialStartOffset = Math.floor(savedProgress.currentTime);
-        state.transcodeBaseOffset = initialStartOffset;
-      }
-      if (dom.currentTimeLabel) {
-        dom.currentTimeLabel.textContent = formatDuration(savedProgress.currentTime);
-      }
-      if (dom.seekSlider) {
-        dom.seekSlider.value = String(Math.floor(savedProgress.currentTime));
-      }
-      if (dom.resumeBanner && dom.resumeBannerText) {
-        dom.resumeBannerText.textContent = t(
-          "Resuming playback from {time}.",
-          { time: formatDuration(savedProgress.currentTime) }
-        );
-        dom.resumeBanner.classList.remove("hidden");
-      }
+    if (useTranscodeImmediately) {
+      initialStartOffset = Math.floor(savedProgress.currentTime);
+      state.transcodeBaseOffset = initialStartOffset;
     }
+    if (dom.currentTimeLabel) {
+      dom.currentTimeLabel.textContent = formatDuration(savedProgress.currentTime);
+    }
+    if (dom.seekSlider) {
+      dom.seekSlider.value = String(Math.floor(savedProgress.currentTime));
+    }
+    if (dom.resumeBanner && dom.resumeBannerText) {
+      dom.resumeBannerText.textContent = t("Resuming playback from {time}.", {
+        time: formatDuration(savedProgress.currentTime),
+      });
+      dom.resumeBanner.classList.remove("hidden");
+    }
+    return initialStartOffset;
+  }
 
+  attachDirectResumeHandler(video, directResumeTime) {
+    const { dom, state } = this;
+    if (directResumeTime <= 0) {
+      return;
+    }
+    this.pendingDirectResume = true;
+    dom.videoElement.addEventListener(
+      "loadedmetadata",
+      () => {
+        if (
+          this.pendingDirectResume &&
+          state.currentVideo === video &&
+          !state.isTranscodedStream
+        ) {
+          this.pendingDirectResume = false;
+          dom.videoElement.currentTime = directResumeTime;
+        }
+      },
+      { once: true }
+    );
+  }
+
+  buildVideoStreamUrl(video, sessionToken, useTranscodeImmediately, initialStartOffset) {
     const streamParams = {
       path: video.relativePath,
       sessionToken,
@@ -1363,39 +1380,15 @@ class VideoPlayerController {
         streamParams.start = String(initialStartOffset);
       }
     }
-
-    const streamUrl = buildAppUrl(
+    return buildAppUrl(
       `/api/v1/stream/${encodeURIComponent(video.rootId)}`,
       streamParams
     );
+  }
 
-    this.populateSubtitleTracks(video, initialStartOffset);
-
-    const directResumeTime =
-      savedProgress &&
-      !savedProgress.completed &&
-      savedProgress.currentTime > 3 &&
-      !useTranscodeImmediately
-        ? Number(savedProgress.currentTime)
-        : 0;
-
-    if (directResumeTime > 0) {
-      this.pendingDirectResume = true;
-      dom.videoElement.addEventListener(
-        "loadedmetadata",
-        () => {
-          if (
-            this.pendingDirectResume &&
-            state.currentVideo === video &&
-            !state.isTranscodedStream
-          ) {
-            this.pendingDirectResume = false;
-            dom.videoElement.currentTime = directResumeTime;
-          }
-        },
-        { once: true }
-      );
-    }
+  async startPlaybackWithPrefs(video, streamUrl, directResumeTime) {
+    const { dom, state } = this;
+    this.attachDirectResumeHandler(video, directResumeTime);
 
     dom.videoElement.src = streamUrl;
     dom.videoElement.playbackRate = state.prefs.playbackRate || 1.0;
@@ -1426,6 +1419,68 @@ class VideoPlayerController {
         dom.playPauseBtn.textContent = "▶";
       }
     }
+  }
+
+  async openVideoByIndex(index) {
+    const { state } = this;
+    const videos = state.videos || [];
+    if (index < 0 || index >= videos.length) {
+      return;
+    }
+
+    this.cancelAutoplayCountdown();
+    this.cancelPendingSeek();
+    this.pendingDirectResume = false;
+    this.setLoadingSpinner(true);
+    this.applySubtitleScale(state.prefs?.subtitleScale ?? 1.0);
+
+    const video = videos[index];
+    this.resetPlayerUiForVideo(video, index, videos.length);
+
+    const useTranscodeImmediately =
+      Boolean(state.capabilities?.ffmpegEnabled) &&
+      requiresImmediateTranscode(video.name);
+    state.isTranscodedStream = useTranscodeImmediately;
+
+    let savedProgress = getVideoProgress(state, video);
+    if (Number(savedProgress?.duration) > 0) {
+      this.applyTotalDuration(Number(savedProgress.duration));
+    }
+
+    if (state.capabilities?.ffmpegEnabled) {
+      this.probeVideoDuration(video);
+    }
+
+    const streamMode = useTranscodeImmediately ? "transcode" : "direct";
+    const sessionResp = await this.sessionManager.startSession(video, streamMode);
+    savedProgress = sessionResp?.progress || getVideoProgress(state, video) || savedProgress;
+    if (Number(savedProgress?.duration) > 0) {
+      this.applyTotalDuration(Number(savedProgress.duration));
+    }
+
+    const initialStartOffset = this.applyResumeUiState(
+      savedProgress,
+      useTranscodeImmediately
+    );
+    const streamUrl = this.buildVideoStreamUrl(
+      video,
+      sessionResp.sessionToken,
+      useTranscodeImmediately,
+      initialStartOffset
+    );
+
+    this.populateSubtitleTracks(video, initialStartOffset);
+
+    const directResumeTime =
+      initialStartOffset === 0 &&
+      savedProgress &&
+      !savedProgress.completed &&
+      savedProgress.currentTime > 3 &&
+      !useTranscodeImmediately
+        ? Number(savedProgress.currentTime)
+        : 0;
+
+    await this.startPlaybackWithPrefs(video, streamUrl, directResumeTime);
   }
 
   applyTotalDuration(durationSeconds) {
@@ -1549,7 +1604,7 @@ class VideoPlayerController {
       const matched = pref
         ? subs.findIndex((s) => s.lang === pref || s.label === pref)
         : -1;
-      autoSelectIdx = matched >= 0 ? matched : 0;
+      autoSelectIdx = Math.max(matched, 0);
     }
 
     const safeOffset = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
@@ -1610,9 +1665,9 @@ class VideoPlayerController {
               return;
             }
             const lines = [];
-            for (let c = 0; c < active.length; c++) {
-              const text = String(active[c].text || "")
-                .replace(/<\/?[^>]+(>|$)/g, "")
+            for (const cue of active) {
+              const text = String(cue.text || "")
+                .replace(/<[^<>]+>/g, "")
                 .trim();
               if (text) {
                 lines.push(text);
@@ -2133,7 +2188,8 @@ async function bootApp() {
   }
 
   const dom = collectDom();
-  const state = createAppState();
+  const initialUserId = rootEl.dataset?.userId || "";
+  const state = createAppState(initialUserId);
   const sessionManager = new PlaybackSessionManager(state);
 
   const refreshView = () => {
@@ -2486,12 +2542,17 @@ async function bootApp() {
 }
 
 if (typeof document !== "undefined") {
+  const startApp = async () => {
+    try {
+      await bootApp();
+    } catch {
+      // Ignore boot errors handled inside UI
+    }
+  };
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => {
-      bootApp().catch(() => {});
-    });
+    document.addEventListener("DOMContentLoaded", startApp);
   } else {
-    bootApp().catch(() => {});
+    void startApp();
   }
 }
 })();
