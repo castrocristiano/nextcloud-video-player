@@ -5,8 +5,9 @@ declare(strict_types=1);
 /** @var \OCP\IL10N $l */
 /** @var array<string, mixed> $_ */
 $appVersion = isset($_['appVersion']) ? (string) $_['appVersion'] : '0.1.0';
+$userId = isset($_['userId']) ? (string) $_['userId'] : '';
 ?>
-<div id="ncvp-app" class="ncvp-app" data-app-version="<?php p($appVersion); ?>">
+<div id="ncvp-app" class="ncvp-app" data-app-version="<?php p($appVersion); ?>" data-user-id="<?php p($userId); ?>">
 	<header class="ncvp-topbar">
 		<button type="button" class="ncvp-brand" id="brandHome" aria-label="<?php p($l->t('Return to library home')); ?>">
 			<span class="ncvp-brand-icon" aria-hidden="true">&#9654;</span>

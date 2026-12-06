@@ -85,7 +85,7 @@ class StreamController extends Controller
             if ($transcodeRequested && $this->ffmpegService->isTranscodingEnabled()) {
                 $fileSize = (int) $file->getSize();
                 $mtime = (int) $file->getMTime();
-                $cachePrefix = 'blk_' . hash('sha256', $rootId . '|' . $resolved['relativePath'] . '|' . $fileSize . '|' . $mtime);
+                $cachePrefix = 'blk_' . hash('sha256', $userId . '|' . $rootId . '|' . $resolved['relativePath'] . '|' . $fileSize . '|' . $mtime);
                 $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
                 $transcodeKey = hash('sha256', $cachePrefix . '|' . (int) round($startSeconds));
                 $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';

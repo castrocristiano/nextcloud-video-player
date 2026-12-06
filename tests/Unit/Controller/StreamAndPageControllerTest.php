@@ -236,4 +236,18 @@ class StreamAndPageControllerTest extends TestCase
         $this->assertSame(Http::STATUS_OK, $resp->getStatus());
         $this->assertSame(6144.84, $resp->getData()['duration']);
     }
+
+    public function testPageControllerPassesAuthenticatedUserIdToTemplate(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('getUser')->willReturn($user);
+
+        $controller = new PageController('folder_video_player', $request, $userSession);
+        $resp = $controller->index();
+
+        $this->assertSame('alice', $resp->getParams()['userId']);
+    }
 }

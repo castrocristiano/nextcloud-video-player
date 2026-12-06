@@ -283,8 +283,14 @@ function computeProgressEntry(videoId, currentTime, duration, forceCompleted = f
 }
 
   // --- js/modules/state.js ---
-const PREFS_CACHE_KEY = "ncvp:prefs";
+const LEGACY_PREFS_CACHE_KEY = "ncvp:prefs";
+const PREFS_CACHE_PREFIX = "ncvp:prefs:";
 const PROGRESS_CACHE_PREFIX = "ncvp:progress:";
+
+function getPrefsCacheKey(userId = "") {
+  const cleanUser = String(userId || "").trim();
+  return cleanUser ? `${PREFS_CACHE_PREFIX}${cleanUser}` : null;
+}
 
 function getDefaultPreferences() {
   return {
@@ -300,9 +306,10 @@ function getDefaultPreferences() {
   };
 }
 
-function createAppState() {
+function createAppState(initialUserId = "") {
+  const userId = String(initialUserId || "").trim();
   return {
-    userId: "",
+    userId,
     roots: [],
     lastWatched: null,
     capabilities: { ffmpegEnabled: false },
@@ -313,7 +320,7 @@ function createAppState() {
     videos: [],
     searchQuery: "",
     isSearching: false,
-    prefs: loadCachedPreferences(),
+    prefs: loadCachedPreferences(userId),
     progressByVideoId: new Map(),
     // Player state
     currentVideoIndex: -1,
@@ -331,10 +338,17 @@ function createAppState() {
   };
 }
 
-function loadCachedPreferences() {
+function loadCachedPreferences(userId = "") {
   const defaults = getDefaultPreferences();
   try {
-    const raw = localStorage.getItem(PREFS_CACHE_KEY);
+    if (localStorage.getItem(LEGACY_PREFS_CACHE_KEY) !== null) {
+      localStorage.removeItem(LEGACY_PREFS_CACHE_KEY);
+    }
+    const cacheKey = getPrefsCacheKey(userId);
+    if (!cacheKey) {
+      return defaults;
+    }
+    const raw = localStorage.getItem(cacheKey);
     if (!raw) {
       return defaults;
     }
@@ -365,9 +379,13 @@ function loadCachedPreferences() {
   }
 }
 
-function cachePreferencesLocally(prefs) {
+function cachePreferencesLocally(prefs, userId = "") {
   try {
-    localStorage.setItem(PREFS_CACHE_KEY, JSON.stringify(prefs));
+    const cacheKey = getPrefsCacheKey(userId);
+    if (!cacheKey) {
+      return;
+    }
+    localStorage.setItem(cacheKey, JSON.stringify(prefs));
   } catch {
     // Ignore storage quota errors
   }
@@ -381,7 +399,7 @@ async function syncPreferencesFromServer(state) {
         ...getDefaultPreferences(),
         ...data.preferences,
       };
-      cachePreferencesLocally(state.prefs);
+      cachePreferencesLocally(state.prefs, state.userId);
     }
   } catch {
     // Keep cached preferences on offline/error
@@ -394,7 +412,7 @@ async function savePreferencesToServer(state, partialPrefs = {}) {
     ...state.prefs,
     ...partialPrefs,
   };
-  cachePreferencesLocally(state.prefs);
+  cachePreferencesLocally(state.prefs, state.userId);
 
   try {
     const data = await apiPut("/api/v1/preferences", state.prefs);
@@ -403,7 +421,7 @@ async function savePreferencesToServer(state, partialPrefs = {}) {
         ...state.prefs,
         ...data.preferences,
       };
-      cachePreferencesLocally(state.prefs);
+      cachePreferencesLocally(state.prefs, state.userId);
     }
   } catch {
     // Keep optimistic update
@@ -2133,7 +2151,8 @@ async function bootApp() {
   }
 
   const dom = collectDom();
-  const state = createAppState();
+  const initialUserId = rootEl.dataset?.userId || "";
+  const state = createAppState(initialUserId);
   const sessionManager = new PlaybackSessionManager(state);
 
   const refreshView = () => {
