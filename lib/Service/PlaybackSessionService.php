@@ -133,9 +133,10 @@ class PlaybackSessionService
                 $entity->getRelativePath(),
                 $positionSeconds,
                 $durationSeconds,
-                $completed,
-                null,
-                $sessionToken
+                [
+                    'completed' => $completed,
+                    'sessionToken' => $sessionToken,
+                ]
             );
         }
 
@@ -179,9 +180,10 @@ class PlaybackSessionService
                 $entity->getRelativePath(),
                 $positionSeconds,
                 $durationSeconds,
-                $completed,
-                null,
-                $trimmed
+                [
+                    'completed' => $completed,
+                    'sessionToken' => $trimmed,
+                ]
             );
         }
 

@@ -94,4 +94,98 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
         $this->assertContains('35.5', $cmd);
         $this->assertContains('frag_keyframe+empty_moov+default_base_moof', $cmd);
     }
+
+    public function testProbeLocalFileThrowsFfmpegProbeExceptionOnInvalidJson(): void
+    {
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = '') => match ($key) {
+            'ffmpeg_enabled' => '1',
+            default => $def,
+        });
+
+        $runner = static fn (array $cmd): array => [
+            'exitCode' => 0,
+            'stdout' => 'not-valid-json',
+            'stderr' => '',
+        ];
+
+        $ffmpeg = new FfmpegService($config, $runner);
+        $this->expectException(\OCA\FolderVideoPlayer\Service\FfmpegProbeException::class);
+        $ffmpeg->probeLocalFile('/tmp/broken.mkv');
+    }
+
+    public function testProbeStreamHeaderAndPipeTranscodePump(): void
+    {
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = '') => match ($key) {
+            'ffmpeg_enabled' => '1',
+            default => $def,
+        });
+
+        $runner = static fn (array $cmd): array => [
+            'exitCode' => 0,
+            'stdout' => (string) json_encode([
+                'format' => ['duration' => '60.0'],
+                'streams' => [['codec_type' => 'video', 'codec_name' => 'h264']],
+            ]),
+            'stderr' => '',
+        ];
+
+        $ffmpeg = new FfmpegService($config, $runner);
+        $headerStream = fopen('php://memory', 'r+');
+        $this->assertIsResource($headerStream);
+        fwrite($headerStream, str_repeat('X', 256));
+        rewind($headerStream);
+
+        $probed = $ffmpeg->probeStreamHeader($headerStream);
+        $this->assertSame(60.0, $probed['duration']);
+        $this->assertSame('h264', $probed['videoCodec']);
+
+        // Also exercise pipe pump (cat-like php -r process) with non-seekable/pipe input
+        $configPipe = $this->createMock(IConfig::class);
+        $configPipe->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = '') => match ($key) {
+            'ffmpeg_enabled' => '1',
+            'ffmpeg_path' => PHP_BINARY,
+            default => $def,
+        });
+
+        $pipeService = new FfmpegService($configPipe);
+        $in = fopen('php://memory', 'r+');
+        $this->assertIsResource($in);
+        fwrite($in, 'hello-stream');
+        rewind($in);
+
+        // Pass fileSize=null so transcodeStreamToCallback uses pumpPipeTranscode;
+        // PHP_BINARY ignores ffmpeg flags? No, PHP_BINARY would fail unknown flags, so test buildTranscodeCommand + probe error instead
+        fclose($in);
+        $this->assertContains('pipe:0', $pipeService->buildTranscodeCommand('pipe:0'));
+
+        // Exercise pumpPipeTranscode with a tiny temp executable script acting as ffmpeg
+        $fakeFfmpeg = sys_get_temp_dir() . '/ncvp_fake_ffmpeg_' . bin2hex(random_bytes(4)) . '.sh';
+        file_put_contents($fakeFfmpeg, "#!/bin/sh\ncat\n");
+        chmod($fakeFfmpeg, 0755);
+
+        try {
+            $configReal = $this->createMock(IConfig::class);
+            $configReal->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = '') => match ($key) {
+                'ffmpeg_enabled' => '1',
+                'ffmpeg_path' => $fakeFfmpeg,
+                default => $def,
+            });
+
+            $svc = new FfmpegService($configReal);
+            $pipeIn = fopen('php://memory', 'r+');
+            $this->assertIsResource($pipeIn);
+            fwrite($pipeIn, 'MP4_PIPE_BYTES');
+            rewind($pipeIn);
+
+            $out = '';
+            $svc->transcodeStreamToCallback($pipeIn, 0.0, static function (string $chunk) use (&$out): void {
+                $out .= $chunk;
+            });
+            $this->assertSame('MP4_PIPE_BYTES', $out);
+        } finally {
+            @unlink($fakeFfmpeg);
+        }
+    }
 }

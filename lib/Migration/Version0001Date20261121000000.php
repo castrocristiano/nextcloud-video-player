@@ -16,6 +16,7 @@ class Version0001Date20261121000000 extends SimpleMigrationStep
     public const TABLE_PROGRESS = 'ncvp_playback_progress';
     public const TABLE_PREFERENCES = 'ncvp_user_preferences';
     public const TABLE_SESSIONS = 'ncvp_playback_sessions';
+    private const LOG_CREATING_TABLE = 'Creating table ';
 
     /**
      * @param Closure(): ISchemaWrapper $schemaClosure
@@ -40,7 +41,7 @@ class Version0001Date20261121000000 extends SimpleMigrationStep
             return;
         }
 
-        $output->info('Creating table ' . self::TABLE_FOLDERS);
+        $output->info(self::LOG_CREATING_TABLE . self::TABLE_FOLDERS);
         $table = $schema->createTable(self::TABLE_FOLDERS);
         $table->addColumn('id', Types::BIGINT, [
             'autoincrement' => true,
@@ -99,7 +100,7 @@ class Version0001Date20261121000000 extends SimpleMigrationStep
             return;
         }
 
-        $output->info('Creating table ' . self::TABLE_PROGRESS);
+        $output->info(self::LOG_CREATING_TABLE . self::TABLE_PROGRESS);
         $table = $schema->createTable(self::TABLE_PROGRESS);
         $table->addColumn('id', Types::BIGINT, [
             'autoincrement' => true,
@@ -161,7 +162,7 @@ class Version0001Date20261121000000 extends SimpleMigrationStep
             return;
         }
 
-        $output->info('Creating table ' . self::TABLE_PREFERENCES);
+        $output->info(self::LOG_CREATING_TABLE . self::TABLE_PREFERENCES);
         $table = $schema->createTable(self::TABLE_PREFERENCES);
         $table->addColumn('id', Types::BIGINT, [
             'autoincrement' => true,
@@ -212,7 +213,7 @@ class Version0001Date20261121000000 extends SimpleMigrationStep
             return;
         }
 
-        $output->info('Creating table ' . self::TABLE_SESSIONS);
+        $output->info(self::LOG_CREATING_TABLE . self::TABLE_SESSIONS);
         $table = $schema->createTable(self::TABLE_SESSIONS);
         $table->addColumn('id', Types::BIGINT, [
             'autoincrement' => true,

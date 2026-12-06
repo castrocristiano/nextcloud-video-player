@@ -34,45 +34,10 @@ class SubtitleService
         $subtitles = [];
 
         foreach ($folderNodes as $node) {
-            if (!$node instanceof File || !$node->isReadable()) {
-                continue;
+            $matched = $this->matchSubtitleNode($node, $videoBase, $videoBaseLower, $cleanDir);
+            if ($matched !== null) {
+                $subtitles[] = $matched;
             }
-
-            $name = $node->getName();
-            if ($name === '' || str_starts_with($name, '.')) {
-                continue;
-            }
-
-            $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-            if (!in_array($ext, self::SUPPORTED_EXTENSIONS, true)) {
-                continue;
-            }
-
-            $subBase = $this->stripExtension($name);
-            $subBaseLower = mb_strtolower($subBase, 'UTF-8');
-
-            $suffix = '';
-            if ($subBaseLower === $videoBaseLower) {
-                $suffix = '';
-            } elseif (str_starts_with($subBaseLower, $videoBaseLower . '.')) {
-                $suffix = substr($subBase, strlen($videoBase) + 1);
-            } elseif (str_starts_with($subBaseLower, $videoBaseLower . '_')) {
-                $suffix = substr($subBase, strlen($videoBase) + 1);
-            } else {
-                continue;
-            }
-
-            $lang = $suffix !== '' ? $suffix : 'default';
-            $label = $suffix !== '' ? $suffix . ' (.' . $ext . ')' : 'Default (.' . $ext . ')';
-            $relPath = $cleanDir === '' ? '/' . $name : '/' . $cleanDir . '/' . $name;
-
-            $subtitles[] = [
-                'filename' => $name,
-                'relativePath' => $relPath,
-                'format' => $ext,
-                'lang' => $lang,
-                'label' => $label,
-            ];
         }
 
         usort(
@@ -81,6 +46,51 @@ class SubtitleService
         );
 
         return $subtitles;
+    }
+
+    /**
+     * @return ?array{filename: string, relativePath: string, format: string, lang: string, label: string}
+     */
+    private function matchSubtitleNode(\OCP\Files\Node $node, string $videoBase, string $videoBaseLower, string $cleanDir): ?array
+    {
+        $name = ($node instanceof File && $node->isReadable()) ? $node->getName() : '';
+        $ext = ($name !== '' && !str_starts_with($name, '.'))
+            ? strtolower(pathinfo($name, PATHINFO_EXTENSION))
+            : '';
+
+        if (!in_array($ext, self::SUPPORTED_EXTENSIONS, true)) {
+            return null;
+        }
+
+        $subBase = $this->stripExtension($name);
+        $subBaseLower = mb_strtolower($subBase, 'UTF-8');
+        $suffix = $this->extractSubtitleSuffix($subBase, $subBaseLower, $videoBase, $videoBaseLower);
+        if ($suffix === null) {
+            return null;
+        }
+
+        $lang = $suffix !== '' ? $suffix : 'default';
+        $label = $suffix !== '' ? $suffix . ' (.' . $ext . ')' : 'Default (.' . $ext . ')';
+        $relPath = $cleanDir === '' ? '/' . $name : '/' . $cleanDir . '/' . $name;
+
+        return [
+            'filename' => $name,
+            'relativePath' => $relPath,
+            'format' => $ext,
+            'lang' => $lang,
+            'label' => $label,
+        ];
+    }
+
+    private function extractSubtitleSuffix(string $subBase, string $subBaseLower, string $videoBase, string $videoBaseLower): ?string
+    {
+        if ($subBaseLower === $videoBaseLower) {
+            return '';
+        }
+        if (str_starts_with($subBaseLower, $videoBaseLower . '.') || str_starts_with($subBaseLower, $videoBaseLower . '_')) {
+            return substr($subBase, strlen($videoBase) + 1);
+        }
+        return null;
     }
 
     /**

@@ -463,5 +463,67 @@ describe("catalog, picker, and player modules", () => {
     dom.seekBackBtn.click();
     expect(dom.videoElement.currentTime).toBe(15);
     expect(switchSpy).not.toHaveBeenCalled();
+
+    // Open transcoded .mkv with resume offset and render activeCues with stripped HTML tags
+    state.capabilities.ffmpegEnabled = true;
+    const mkvProgress = {
+      currentTime: 125,
+      duration: 600,
+      completed: false,
+      progressRatio: 0.2,
+    };
+    state.videos = [
+      {
+        id: "u1:/Show.mkv",
+        rootId: "u1",
+        rootLabel: "Videos",
+        relativePath: "/Show.mkv",
+        name: "Show.mkv",
+        progress: mkvProgress,
+        subtitles: [{ label: "Portuguese", lang: "pt", relativePath: "/Show.pt.srt" }],
+      },
+    ];
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes("/api/v1/sessions/start")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ sessionToken: "tok-mkv", progress: mkvProgress }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ duration: 600 }) };
+    });
+
+    await player.openVideoByIndex(0);
+    expect(state.isTranscodedStream).toBe(true);
+    expect(state.transcodeBaseOffset).toBe(125);
+    expect(dom.videoElement.src).toContain("transcode=1");
+    expect(dom.videoElement.src).toContain("start=125");
+    expect(dom.resumeBanner.classList.contains("hidden")).toBe(false);
+
+    Object.defineProperty(dom.videoElement, "textTracks", {
+      value: [
+        {
+          mode: "disabled",
+          activeCues: [{ text: "<i><b>Hello</b></i>\nWorld" }],
+          oncuechange: null,
+        },
+      ],
+      configurable: true,
+    });
+    player.applySelectedSubtitleTrack(0);
+    expect(dom.subtitleOverlay.textContent).toBe("Hello\nWorld");
+
+    dom.subSyncLabel = document.createElement("span");
+    player.adjustSubtitleSyncOffset(0.5);
+    expect(state.subtitleSyncOffset).toBe(0.5);
+    expect(dom.subSyncLabel.textContent).toBe("+0.5s");
+
+    player.adjustSubtitleSyncOffset(-1.0);
+    expect(state.subtitleSyncOffset).toBe(-0.5);
+    expect(dom.subSyncLabel.textContent).toBe("-0.5s");
+
+    player.applySelectedSubtitleTrack(-1);
+    expect(dom.subtitleOverlay.classList.contains("hidden")).toBe(true);
   });
 });

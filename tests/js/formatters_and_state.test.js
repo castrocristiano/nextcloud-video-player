@@ -95,4 +95,42 @@ describe("formatters and state modules", () => {
     const loaded = getVideoProgress(state, video);
     expect(loaded.currentTime).toBe(120);
   });
+
+  it("isolates cached preferences and progress per authenticated userId and ignores legacy shared key", () => {
+    localStorage.setItem(
+      "ncvp:prefs",
+      JSON.stringify({ playbackRate: 2.0, lastRootId: "legacy-root" })
+    );
+
+    const aliceState = createAppState("alice");
+    expect(localStorage.getItem("ncvp:prefs")).toBeNull();
+    expect(aliceState.prefs.lastRootId).toBeNull();
+
+    aliceState.prefs.subtitleScale = 1.5;
+    aliceState.prefs.lastRootId = "alice-root";
+    localStorage.setItem("ncvp:prefs:alice", JSON.stringify(aliceState.prefs));
+    recordLocalVideoProgress(
+      aliceState,
+      { id: "g1:/Movie.mp4", rootId: "g1", relativePath: "/Movie.mp4" },
+      420,
+      1200,
+      false
+    );
+
+    const bobState = createAppState("bob");
+    expect(bobState.userId).toBe("bob");
+    expect(bobState.prefs.subtitleScale).toBe(1.0);
+    expect(bobState.prefs.lastRootId).toBeNull();
+    expect(
+      getVideoProgress(bobState, {
+        id: "g1:/Movie.mp4",
+        rootId: "g1",
+        relativePath: "/Movie.mp4",
+      })
+    ).toBeNull();
+
+    const reloadedAlice = createAppState("alice");
+    expect(reloadedAlice.prefs.subtitleScale).toBe(1.5);
+    expect(reloadedAlice.prefs.lastRootId).toBe("alice-root");
+  });
 });

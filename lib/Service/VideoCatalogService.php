@@ -67,56 +67,17 @@ class VideoCatalogService
 
         $cache = $this->cacheFactory?->createDistributed('folder_video_player_catalog');
         $cacheKey = sprintf('cat_%s_%s_%s_%s', hash('sha256', $userId), $rootKey, hash('sha256', $currentPath), $sortBy);
-        if (!$forceRefresh && $cache !== null) {
-            $cached = $cache->get($cacheKey);
-            if (is_array($cached) && isset($cached['folders'], $cached['videos'])) {
-                foreach ($cached['videos'] as &$videoItem) {
-                    $rel = (string) ($videoItem['relativePath'] ?? '');
-                    $videoItem['progress'] = $progressMap[$rel] ?? null;
-                }
-                unset($videoItem);
-                return $cached;
-            }
+        $cachedPayload = (!$forceRefresh && $cache !== null) ? $this->loadCachedListing($cache, $cacheKey, $progressMap) : null;
+        if ($cachedPayload !== null) {
+            return $cachedPayload;
         }
 
-        $children = $targetNode->getDirectoryListing();
-
-        $folders = [];
-        $videos = [];
-
-        foreach ($children as $child) {
-            if (!$child->isReadable()) {
-                continue;
-            }
-            $name = $child->getName();
-            if ($name === '' || str_starts_with($name, '.')) {
-                continue;
-            }
-
-            $childRel = $cleanRel === '' ? '/' . $name : '/' . $cleanRel . '/' . $name;
-
-            if ($child instanceof Folder) {
-                $folders[] = [
-                    'name' => $name,
-                    'relativePath' => $childRel,
-                    'rootId' => $rootKey,
-                    'modifiedAt' => gmdate('c', $child->getMTime()),
-                    'mtime' => $child->getMTime(),
-                ];
-                continue;
-            }
-
-            if ($child instanceof File && $this->isSupportedVideoFilename($name)) {
-                $videos[] = $this->buildVideoItem(
-                    $child,
-                    $rootMeta,
-                    $childRel,
-                    $cleanRel,
-                    $children,
-                    $progressMap
-                );
-            }
-        }
+        [$folders, $videos] = $this->collectFolderEntries(
+            $targetNode->getDirectoryListing(),
+            $rootMeta,
+            $cleanRel,
+            $progressMap
+        );
 
         $this->sortItems($folders, $sortBy);
         $this->sortItems($videos, $sortBy);
@@ -132,6 +93,69 @@ class VideoCatalogService
         $cache?->set($cacheKey, $payload, 60);
 
         return $payload;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $progressMap
+     * @return ?array{root: array{id: string, path: string, label: string, scope: string}, currentPath: string, breadcrumbs: list<array{label: string, path: string}>, folders: list<array<string, mixed>>, videos: list<array<string, mixed>>}
+     */
+    private function loadCachedListing(\OCP\ICache $cache, string $cacheKey, array $progressMap): ?array
+    {
+        $cached = $cache->get($cacheKey);
+        if (!is_array($cached) || !isset($cached['folders'], $cached['videos'])) {
+            return null;
+        }
+        foreach ($cached['videos'] as &$videoItem) {
+            $rel = (string) ($videoItem['relativePath'] ?? '');
+            $videoItem['progress'] = $progressMap[$rel] ?? null;
+        }
+        unset($videoItem);
+        return $cached;
+    }
+
+    /**
+     * @param list<\OCP\Files\Node> $children
+     * @param array{id: string, path: string, label: string, scope: string} $rootMeta
+     * @param array<string, array<string, mixed>> $progressMap
+     * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}
+     */
+    private function collectFolderEntries(array $children, array $rootMeta, string $cleanRel, array $progressMap): array
+    {
+        $folders = [];
+        $videos = [];
+        $rootKey = $rootMeta['id'];
+
+        foreach ($children as $child) {
+            if (!$child->isReadable()) {
+                continue;
+            }
+            $name = $child->getName();
+            if ($name === '' || str_starts_with($name, '.')) {
+                continue;
+            }
+
+            $childRel = $cleanRel === '' ? '/' . $name : '/' . $cleanRel . '/' . $name;
+            if ($child instanceof Folder) {
+                $folders[] = [
+                    'name' => $name,
+                    'relativePath' => $childRel,
+                    'rootId' => $rootKey,
+                    'modifiedAt' => gmdate('c', $child->getMTime()),
+                    'mtime' => $child->getMTime(),
+                ];
+            } elseif ($child instanceof File && $this->isSupportedVideoFilename($name)) {
+                $videos[] = $this->buildVideoItem(
+                    $child,
+                    $rootMeta,
+                    $childRel,
+                    $cleanRel,
+                    $children,
+                    $progressMap
+                );
+            }
+        }
+
+        return [$folders, $videos];
     }
 
     /**
@@ -275,42 +299,69 @@ class VideoCatalogService
             if (count($results) >= self::MAX_SEARCH_RESULTS) {
                 return;
             }
-            if (!$child->isReadable()) {
-                continue;
-            }
+            $this->processSearchChild($child, [
+                'rootMeta' => $rootMeta,
+                'currentRelPath' => $currentRelPath,
+                'needle' => $needle,
+                'depth' => $depth,
+                'siblings' => $children,
+                'progressMap' => $progressMap,
+            ], $results);
+        }
+    }
 
-            $name = $child->getName();
-            if ($name === '' || str_starts_with($name, '.')) {
-                continue;
-            }
+    /**
+     * @param array{rootMeta: array{id: string, path: string, label: string, scope: string}, currentRelPath: string, needle: string, depth: int, siblings: list<\OCP\Files\Node>, progressMap: array<string, array<string, mixed>>} $context
+     * @param list<array<string, mixed>> $results
+     */
+    private function processSearchChild(
+        \OCP\Files\Node $child,
+        array $context,
+        array &$results
+    ): void {
+        $rootMeta = $context['rootMeta'];
+        $currentRelPath = $context['currentRelPath'];
+        $needle = $context['needle'];
+        $depth = $context['depth'];
+        $siblings = $context['siblings'];
+        $progressMap = $context['progressMap'];
+        if (!$child->isReadable()) {
+            return;
+        }
 
-            $childRel = $currentRelPath === '' ? $name : $currentRelPath . '/' . $name;
+        $name = $child->getName();
+        if ($name === '' || str_starts_with($name, '.')) {
+            return;
+        }
 
-            if ($child instanceof Folder) {
-                $this->searchInFolderRecursive(
-                    $child,
-                    $rootMeta,
-                    $childRel,
-                    $needle,
-                    $depth + 1,
-                    $progressMap,
-                    $results
-                );
-                continue;
-            }
+        $childRel = $currentRelPath === '' ? $name : $currentRelPath . '/' . $name;
 
-            if ($child instanceof File && $this->isSupportedVideoFilename($name)) {
-                if (str_contains(mb_strtolower($name, 'UTF-8'), $needle)) {
-                    $results[] = $this->buildVideoItem(
-                        $child,
-                        $rootMeta,
-                        '/' . $childRel,
-                        $currentRelPath,
-                        $children,
-                        $progressMap
-                    );
-                }
-            }
+        if ($child instanceof Folder) {
+            $this->searchInFolderRecursive(
+                $child,
+                $rootMeta,
+                $childRel,
+                $needle,
+                $depth + 1,
+                $progressMap,
+                $results
+            );
+            return;
+        }
+
+        if (
+            $child instanceof File
+            && $this->isSupportedVideoFilename($name)
+            && str_contains(mb_strtolower($name, 'UTF-8'), $needle)
+        ) {
+            $results[] = $this->buildVideoItem(
+                $child,
+                $rootMeta,
+                '/' . $childRel,
+                $currentRelPath,
+                $siblings,
+                $progressMap
+            );
         }
     }
 

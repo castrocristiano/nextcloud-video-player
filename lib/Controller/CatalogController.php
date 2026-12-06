@@ -47,25 +47,23 @@ class CatalogController extends Controller
     public function listFolder(): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            $rootId = (string) $this->request->getParam('rootId', '');
+            $path = (string) $this->request->getParam('path', '');
+            $sortBy = (string) $this->request->getParam('sort', 'name_asc');
+            $forceRefresh = filter_var($this->request->getParam('refresh', false), FILTER_VALIDATE_BOOLEAN);
+
+            try {
+                $data = $this->catalogService->listFolder($userId, $rootId, $path, $sortBy, $forceRefresh);
+                $response = new DataResponse($data);
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
+            }
         }
 
-        $rootId = (string) $this->request->getParam('rootId', '');
-        $path = (string) $this->request->getParam('path', '');
-        $sortBy = (string) $this->request->getParam('sort', 'name_asc');
-        $forceRefresh = filter_var($this->request->getParam('refresh', false), FILTER_VALIDATE_BOOLEAN);
-
-        try {
-            $data = $this->catalogService->listFolder($userId, $rootId, $path, $sortBy, $forceRefresh);
-            return new DataResponse($data);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
-        }
+        return $response;
     }
 
     /**
@@ -77,25 +75,27 @@ class CatalogController extends Controller
     public function search(): DataResponse
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
+        $response = $userId instanceof DataResponse ? $userId : null;
+
+        if ($response === null) {
+            $query = (string) $this->request->getParam('q', '');
+            $sortBy = (string) $this->request->getParam('sort', 'name_asc');
+            $rootId = (string) $this->request->getParam('rootId', '');
+
+            try {
+                $data = $this->catalogService->searchVideos(
+                    $userId,
+                    $query,
+                    $sortBy,
+                    $rootId !== '' ? $rootId : null
+                );
+                $response = new DataResponse($data);
+            } catch (InvalidArgumentException $e) {
+                $response = $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
+            }
         }
 
-        $query = (string) $this->request->getParam('q', '');
-        $sortBy = (string) $this->request->getParam('sort', 'name_asc');
-        $rootId = (string) $this->request->getParam('rootId', '');
-
-        try {
-            $data = $this->catalogService->searchVideos(
-                $userId,
-                $query,
-                $sortBy,
-                $rootId !== '' ? $rootId : null
-            );
-            return new DataResponse($data);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        }
+        return $response;
     }
 
     /**
@@ -107,53 +107,61 @@ class CatalogController extends Controller
     public function serveSubtitle(string $rootId): Response
     {
         $userId = $this->requireAuthenticatedUserId();
-        if ($userId instanceof DataResponse) {
-            return $userId;
-        }
+        $response = $userId instanceof DataResponse ? $userId : null;
 
-        $path = (string) $this->request->getParam('path', '');
-        $offsetSeconds = max(0.0, (float) $this->request->getParam('offset', 0));
-        $syncDelaySeconds = (float) $this->request->getParam('delay', 0);
-        $totalShiftSeconds = $syncDelaySeconds - $offsetSeconds;
+        if ($response === null) {
+            $path = (string) $this->request->getParam('path', '');
+            $offsetSeconds = max(0.0, (float) $this->request->getParam('offset', 0));
+            $syncDelaySeconds = (float) $this->request->getParam('delay', 0);
+            $totalShiftSeconds = $syncDelaySeconds - $offsetSeconds;
 
-        try {
-            $effectiveRoots = $this->folderConfigService->getEffectiveRoots($userId);
-            $vttContent = $this->subtitleService->getWebVttForPath(
-                $userId,
-                $rootId,
-                $path,
-                $effectiveRoots,
-                $this->safeNodeResolver
-            );
-            if (abs($totalShiftSeconds) >= 0.001) {
-                $vttContent = $this->subtitleService->shiftWebVttTimestamps($vttContent, $totalShiftSeconds);
+            try {
+                $effectiveRoots = $this->folderConfigService->getEffectiveRoots($userId);
+                $vttContent = $this->subtitleService->getWebVttForPath(
+                    $userId,
+                    $rootId,
+                    $path,
+                    $effectiveRoots,
+                    $this->safeNodeResolver
+                );
+                if (abs($totalShiftSeconds) >= 0.001) {
+                    $vttContent = $this->subtitleService->shiftWebVttTimestamps($vttContent, $totalShiftSeconds);
+                }
+
+                $response = new class($vttContent) extends Response implements ICallbackResponse {
+                    public function __construct(private string $body)
+                    {
+                        $this->setStatus(Http::STATUS_OK);
+                        $this->addHeader('Content-Type', 'text/vtt; charset=utf-8');
+                        $this->addHeader('Cache-Control', 'no-store');
+                    }
+
+                    public function render(): string
+                    {
+                        return $this->body;
+                    }
+
+                    public function callback(IOutput $output): void
+                    {
+                        $output->setOutput($this->body);
+                    }
+                };
+            } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
+                $response = $this->mapDomainException($e);
             }
-
-            return new class($vttContent) extends Response implements ICallbackResponse {
-                public function __construct(private string $body)
-                {
-                    $this->setStatus(Http::STATUS_OK);
-                    $this->addHeader('Content-Type', 'text/vtt; charset=utf-8');
-                    $this->addHeader('Cache-Control', 'no-store');
-                }
-
-                public function render(): string
-                {
-                    return $this->body;
-                }
-
-                public function callback(IOutput $output): void
-                {
-                    $output->setOutput($this->body);
-                }
-            };
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_BAD_REQUEST);
-        } catch (NotPermittedException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_FORBIDDEN);
-        } catch (NotFoundException $e) {
-            return $this->errorResponse($this->l10n->t($e->getMessage()), Http::STATUS_NOT_FOUND);
         }
+
+        return $response;
+    }
+
+    private function mapDomainException(InvalidArgumentException|NotPermittedException|NotFoundException $e): DataResponse
+    {
+        $status = match (true) {
+            $e instanceof NotPermittedException => Http::STATUS_FORBIDDEN,
+            $e instanceof NotFoundException => Http::STATUS_NOT_FOUND,
+            default => Http::STATUS_BAD_REQUEST,
+        };
+        return $this->errorResponse($this->l10n->t($e->getMessage()), $status);
     }
 
     private function requireAuthenticatedUserId(): string|DataResponse

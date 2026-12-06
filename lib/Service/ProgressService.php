@@ -45,6 +45,7 @@ class ProgressService
     }
 
     /**
+     * @param array{completed?: bool, fileId?: ?int, sessionToken?: ?string} $options
      * @return array{rootId: string, relativePath: string, currentTime: float, duration: float, progressRatio: float, completed: bool, updatedAt: int}
      */
     public function saveProgress(
@@ -53,10 +54,12 @@ class ProgressService
         string $relativePath,
         float $positionSeconds,
         float $durationSeconds,
-        bool $forceCompleted = false,
-        ?int $fileId = null,
-        ?string $sessionToken = null
+        array $options = []
     ): array {
+        $forceCompleted = (bool) ($options['completed'] ?? false);
+        $fileId = isset($options['fileId']) ? (int) $options['fileId'] : null;
+        $sessionToken = isset($options['sessionToken']) ? (string) $options['sessionToken'] : null;
+
         $normRel = $this->normalizeProgressPath($relativePath);
         $pathHash = hash('sha256', $normRel);
 

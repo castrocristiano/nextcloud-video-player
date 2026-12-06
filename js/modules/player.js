@@ -27,7 +27,7 @@ function requiresImmediateTranscode(filename) {
   if (parts.length < 2) {
     return false;
   }
-  const ext = parts[parts.length - 1];
+  const ext = parts.at(-1);
   return TRANSCODE_EXTENSIONS.has(ext);
 }
 
@@ -183,12 +183,10 @@ export class VideoPlayerController {
 
     dom.videoElement.addEventListener("loadedmetadata", () => {
       const dur = Number(dom.videoElement.duration);
-      if (Number.isFinite(dur) && dur > 0 && !state.isTranscodedStream) {
-        this.applyTotalDuration(dur);
-      } else if (
+      if (
         Number.isFinite(dur) &&
         dur > 0 &&
-        state.totalDuration <= 0
+        (!state.isTranscodedStream || state.totalDuration <= 0)
       ) {
         this.applyTotalDuration(dur);
       }
@@ -287,19 +285,8 @@ export class VideoPlayerController {
     document.addEventListener("keydown", (e) => this.handleKeyDown(e));
   }
 
-  async openVideoByIndex(index) {
+  resetPlayerUiForVideo(video, index, totalVideos) {
     const { dom, state } = this;
-    const videos = state.videos || [];
-    if (index < 0 || index >= videos.length) {
-      return;
-    }
-
-    this.cancelAutoplayCountdown();
-    this.cancelPendingSeek();
-    this.pendingDirectResume = false;
-    this.setLoadingSpinner(true);
-    this.applySubtitleScale(state.prefs?.subtitleScale ?? 1.0);
-    const video = videos[index];
     state.currentVideoIndex = index;
     state.currentVideo = video;
     state.transcodeBaseOffset = 0;
@@ -310,7 +297,6 @@ export class VideoPlayerController {
     if (dom.subSyncLabel) {
       dom.subSyncLabel.textContent = "0.0s";
     }
-
     if (dom.currentTimeLabel) {
       dom.currentTimeLabel.textContent = "00:00";
     }
@@ -320,16 +306,6 @@ export class VideoPlayerController {
     if (dom.seekSlider) {
       dom.seekSlider.value = "0";
       dom.seekSlider.max = "100";
-    }
-
-    const useTranscodeImmediately =
-      Boolean(state.capabilities?.ffmpegEnabled) &&
-      requiresImmediateTranscode(video.name);
-    state.isTranscodedStream = useTranscodeImmediately;
-
-    let savedProgress = getVideoProgress(state, video);
-    if (savedProgress && Number(savedProgress.duration) > 0) {
-      this.applyTotalDuration(Number(savedProgress.duration));
     }
 
     dom.playerErrorBanner?.classList.add("hidden");
@@ -346,47 +322,58 @@ export class VideoPlayerController {
       dom.prevVideoBtn.disabled = index <= 0;
     }
     if (dom.nextVideoBtn) {
-      dom.nextVideoBtn.disabled = index >= videos.length - 1;
+      dom.nextVideoBtn.disabled = index >= totalVideos - 1;
     }
+  }
 
-    if (state.capabilities?.ffmpegEnabled) {
-      this.probeVideoDuration(video);
+  applyResumeUiState(savedProgress, useTranscodeImmediately) {
+    const { dom, state } = this;
+    if (!savedProgress || savedProgress.completed || savedProgress.currentTime <= 3) {
+      return 0;
     }
-
-    // Start tracked playback session on the server
-    const streamMode = useTranscodeImmediately ? "transcode" : "direct";
-    const sessionResp = await this.sessionManager.startSession(video, streamMode);
-    const sessionToken = sessionResp.sessionToken;
-    savedProgress = sessionResp?.progress || getVideoProgress(state, video) || savedProgress;
-    if (savedProgress && Number(savedProgress.duration) > 0) {
-      this.applyTotalDuration(Number(savedProgress.duration));
-    }
-
     let initialStartOffset = 0;
-    if (
-      savedProgress &&
-      !savedProgress.completed &&
-      savedProgress.currentTime > 3
-    ) {
-      if (useTranscodeImmediately) {
-        initialStartOffset = Math.floor(savedProgress.currentTime);
-        state.transcodeBaseOffset = initialStartOffset;
-      }
-      if (dom.currentTimeLabel) {
-        dom.currentTimeLabel.textContent = formatDuration(savedProgress.currentTime);
-      }
-      if (dom.seekSlider) {
-        dom.seekSlider.value = String(Math.floor(savedProgress.currentTime));
-      }
-      if (dom.resumeBanner && dom.resumeBannerText) {
-        dom.resumeBannerText.textContent = t(
-          "Resuming playback from {time}.",
-          { time: formatDuration(savedProgress.currentTime) }
-        );
-        dom.resumeBanner.classList.remove("hidden");
-      }
+    if (useTranscodeImmediately) {
+      initialStartOffset = Math.floor(savedProgress.currentTime);
+      state.transcodeBaseOffset = initialStartOffset;
     }
+    if (dom.currentTimeLabel) {
+      dom.currentTimeLabel.textContent = formatDuration(savedProgress.currentTime);
+    }
+    if (dom.seekSlider) {
+      dom.seekSlider.value = String(Math.floor(savedProgress.currentTime));
+    }
+    if (dom.resumeBanner && dom.resumeBannerText) {
+      dom.resumeBannerText.textContent = t("Resuming playback from {time}.", {
+        time: formatDuration(savedProgress.currentTime),
+      });
+      dom.resumeBanner.classList.remove("hidden");
+    }
+    return initialStartOffset;
+  }
 
+  attachDirectResumeHandler(video, directResumeTime) {
+    const { dom, state } = this;
+    if (directResumeTime <= 0) {
+      return;
+    }
+    this.pendingDirectResume = true;
+    dom.videoElement.addEventListener(
+      "loadedmetadata",
+      () => {
+        if (
+          this.pendingDirectResume &&
+          state.currentVideo === video &&
+          !state.isTranscodedStream
+        ) {
+          this.pendingDirectResume = false;
+          dom.videoElement.currentTime = directResumeTime;
+        }
+      },
+      { once: true }
+    );
+  }
+
+  buildVideoStreamUrl(video, sessionToken, useTranscodeImmediately, initialStartOffset) {
     const streamParams = {
       path: video.relativePath,
       sessionToken,
@@ -397,39 +384,15 @@ export class VideoPlayerController {
         streamParams.start = String(initialStartOffset);
       }
     }
-
-    const streamUrl = buildAppUrl(
+    return buildAppUrl(
       `/api/v1/stream/${encodeURIComponent(video.rootId)}`,
       streamParams
     );
+  }
 
-    this.populateSubtitleTracks(video, initialStartOffset);
-
-    const directResumeTime =
-      savedProgress &&
-      !savedProgress.completed &&
-      savedProgress.currentTime > 3 &&
-      !useTranscodeImmediately
-        ? Number(savedProgress.currentTime)
-        : 0;
-
-    if (directResumeTime > 0) {
-      this.pendingDirectResume = true;
-      dom.videoElement.addEventListener(
-        "loadedmetadata",
-        () => {
-          if (
-            this.pendingDirectResume &&
-            state.currentVideo === video &&
-            !state.isTranscodedStream
-          ) {
-            this.pendingDirectResume = false;
-            dom.videoElement.currentTime = directResumeTime;
-          }
-        },
-        { once: true }
-      );
-    }
+  async startPlaybackWithPrefs(video, streamUrl, directResumeTime) {
+    const { dom, state } = this;
+    this.attachDirectResumeHandler(video, directResumeTime);
 
     dom.videoElement.src = streamUrl;
     dom.videoElement.playbackRate = state.prefs.playbackRate || 1.0;
@@ -460,6 +423,68 @@ export class VideoPlayerController {
         dom.playPauseBtn.textContent = "▶";
       }
     }
+  }
+
+  async openVideoByIndex(index) {
+    const { state } = this;
+    const videos = state.videos || [];
+    if (index < 0 || index >= videos.length) {
+      return;
+    }
+
+    this.cancelAutoplayCountdown();
+    this.cancelPendingSeek();
+    this.pendingDirectResume = false;
+    this.setLoadingSpinner(true);
+    this.applySubtitleScale(state.prefs?.subtitleScale ?? 1.0);
+
+    const video = videos[index];
+    this.resetPlayerUiForVideo(video, index, videos.length);
+
+    const useTranscodeImmediately =
+      Boolean(state.capabilities?.ffmpegEnabled) &&
+      requiresImmediateTranscode(video.name);
+    state.isTranscodedStream = useTranscodeImmediately;
+
+    let savedProgress = getVideoProgress(state, video);
+    if (Number(savedProgress?.duration) > 0) {
+      this.applyTotalDuration(Number(savedProgress.duration));
+    }
+
+    if (state.capabilities?.ffmpegEnabled) {
+      this.probeVideoDuration(video);
+    }
+
+    const streamMode = useTranscodeImmediately ? "transcode" : "direct";
+    const sessionResp = await this.sessionManager.startSession(video, streamMode);
+    savedProgress = sessionResp?.progress || getVideoProgress(state, video) || savedProgress;
+    if (Number(savedProgress?.duration) > 0) {
+      this.applyTotalDuration(Number(savedProgress.duration));
+    }
+
+    const initialStartOffset = this.applyResumeUiState(
+      savedProgress,
+      useTranscodeImmediately
+    );
+    const streamUrl = this.buildVideoStreamUrl(
+      video,
+      sessionResp.sessionToken,
+      useTranscodeImmediately,
+      initialStartOffset
+    );
+
+    this.populateSubtitleTracks(video, initialStartOffset);
+
+    const directResumeTime =
+      initialStartOffset === 0 &&
+      savedProgress &&
+      !savedProgress.completed &&
+      savedProgress.currentTime > 3 &&
+      !useTranscodeImmediately
+        ? Number(savedProgress.currentTime)
+        : 0;
+
+    await this.startPlaybackWithPrefs(video, streamUrl, directResumeTime);
   }
 
   applyTotalDuration(durationSeconds) {
@@ -583,7 +608,7 @@ export class VideoPlayerController {
       const matched = pref
         ? subs.findIndex((s) => s.lang === pref || s.label === pref)
         : -1;
-      autoSelectIdx = matched >= 0 ? matched : 0;
+      autoSelectIdx = Math.max(matched, 0);
     }
 
     const safeOffset = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
@@ -644,9 +669,9 @@ export class VideoPlayerController {
               return;
             }
             const lines = [];
-            for (let c = 0; c < active.length; c++) {
-              const text = String(active[c].text || "")
-                .replace(/<\/?[^>]+(>|$)/g, "")
+            for (const cue of active) {
+              const text = String(cue.text || "")
+                .replace(/<[^<>]+>/g, "")
                 .trim();
               if (text) {
                 lines.push(text);
