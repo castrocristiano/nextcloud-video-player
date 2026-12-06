@@ -374,7 +374,7 @@
   margin: 0 0 6px 0;
   font-size: 14px;
   font-weight: 600;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .ncvp-video-meta {

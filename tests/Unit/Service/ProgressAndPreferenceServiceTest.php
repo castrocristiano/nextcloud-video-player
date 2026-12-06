@@ -39,7 +39,7 @@ class ProgressAndPreferenceServiceTest extends TestCase
 
         $service = new ProgressService($mapper);
 
-        $partial = $service->saveProgress('alice', 'rk1', 'Matrix.mp4', 300.0, 1200.0, false, 10, 'tok1');
+        $partial = $service->saveProgress('alice', 'rk1', 'Matrix.mp4', 300.0, 1200.0, ['completed' => false, 'fileId' => 10, 'sessionToken' => 'tok1']);
         $this->assertFalse($partial['completed']);
         $this->assertSame(300.0, $partial['currentTime']);
         $this->assertSame(0.25, $partial['progressRatio']);

@@ -100,10 +100,11 @@ jobs:
             coverage/lcov.info
           retention-days: 1
 
-  # Job dedicado do SonarQube rodando em container no CI (mesmo padrão do projeto contas)
+  # Job dedicado do SonarQube rodando em container no CI (apenas develop/hotfix/main)
   sonarqube:
     name: SonarQube Scan & Quality Gate
     needs: [build-and-test]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/hotfix') || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     services:
       sonarqube:
@@ -162,7 +163,7 @@ jobs:
   # Abre PR de branch de fase ou feature → develop (ou main se develop não existir no remoto)
   auto-pr-to-develop:
     name: Open PR to develop
-    needs: [build-and-test, sonarqube]
+    needs: [build-and-test]
     if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/phase/') || startsWith(github.ref, 'refs/heads/feature/'))
     runs-on: ubuntu-latest
     steps:

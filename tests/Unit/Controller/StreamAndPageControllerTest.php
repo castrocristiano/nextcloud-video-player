@@ -250,4 +250,202 @@ class StreamAndPageControllerTest extends TestCase
 
         $this->assertSame('alice', $resp->getParams()['userId']);
     }
+
+    public function testPruneTranscodeCacheRemovesStalePartsAndEnforcesMaxBytes(): void
+    {
+        $dir = sys_get_temp_dir() . '/ncvp_prune_test_' . bin2hex(random_bytes(4));
+        mkdir($dir, 0770, true);
+        try {
+            $stalePart = $dir . '/stale.mp4.abc.part';
+            $freshPart = $dir . '/fresh.mp4.def.part';
+            $oldMp4 = $dir . '/old.mp4';
+            $newMp4 = $dir . '/new.mp4';
+
+            file_put_contents($stalePart, str_repeat('p', 50));
+            file_put_contents($freshPart, str_repeat('q', 50));
+            file_put_contents($oldMp4, str_repeat('a', 60));
+            file_put_contents($newMp4, str_repeat('b', 60));
+
+            touch($stalePart, time() - 4000);
+            touch($oldMp4, time() - 200);
+            touch($newMp4, time() - 10);
+
+            StreamController::pruneTranscodeCache($dir, 80);
+
+            $this->assertFileDoesNotExist($stalePart);
+            $this->assertFileExists($freshPart);
+            $this->assertFileDoesNotExist($oldMp4);
+            $this->assertFileExists($newMp4);
+        } finally {
+            array_map('unlink', glob($dir . '/*') ?: []);
+            @rmdir($dir);
+        }
+    }
+
+    public function testStreamTranscodeServesCachedMp4WhenPresent(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null) => match ($k) {
+            'path' => '/clip.mkv',
+            'transcode' => '1',
+            'start' => '0',
+            default => $d,
+        });
+        $request->method('getHeader')->willReturn('bytes=0-3');
+
+        $file = $this->createMock(File::class);
+        $file->method('getName')->willReturn('clip.mkv');
+        $file->method('getSize')->willReturn(500);
+        $file->method('getMTime')->willReturn(1700000000);
+
+        $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
+        if (!is_dir($cacheDir)) {
+            mkdir($cacheDir, 0770, true);
+        }
+        $cachePrefix = 'blk_' . hash('sha256', 'alice|rk1|/clip.mkv|500|1700000000');
+        $transcodeKey = hash('sha256', $cachePrefix . '|0');
+        $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
+        file_put_contents($cachedMp4, 'FTYPMP4DATA');
+
+        try {
+            $folderService = $this->createMock(FolderConfigService::class);
+            $folderService->method('getEffectiveRoots')->willReturn([['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']]);
+
+            $resolver = $this->createMock(SafeNodeResolver::class);
+            $resolver->method('resolveFileInRoot')->willReturn(['file' => $file, 'relativePath' => '/clip.mkv']);
+
+            $config = $this->createMock(\OCP\IConfig::class);
+            $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = '') => match ($k) {
+                'ffmpeg_enabled' => '1',
+                default => $d,
+            });
+
+            $user = $this->createMock(IUser::class);
+            $user->method('getUID')->willReturn('alice');
+            $userSession = $this->createMock(IUserSession::class);
+            $userSession->method('isLoggedIn')->willReturn(true);
+            $userSession->method('getUser')->willReturn($user);
+
+            $l10n = $this->createMock(IL10N::class);
+            $l10n->method('t')->willReturnCallback(static fn (string $t) => $t);
+
+            $catalogService = $this->createMock(VideoCatalogService::class);
+            $catalogService->method('isSupportedVideoFilename')->willReturn(true);
+
+            $controller = new StreamController(
+                'folder_video_player',
+                $request,
+                $folderService,
+                $resolver,
+                $catalogService,
+                new MediaStreamService(),
+                new FfmpegService($config),
+                $this->createMock(PlaybackSessionService::class),
+                $userSession,
+                $this->createMock(ISession::class),
+                $this->createMock(IPreview::class),
+                $l10n,
+                $this->createMock(ICacheFactory::class)
+            );
+
+            $resp = $controller->stream('rk1');
+            $this->assertSame(Http::STATUS_PARTIAL_CONTENT, $resp->getStatus());
+            $this->assertInstanceOf(\OCP\AppFramework\Http\ICallbackResponse::class, $resp);
+        } finally {
+            @unlink($cachedMp4);
+        }
+    }
+
+    public function testStreamTranscodeGeneratesAndFinalizesCachedMp4Callback(): void
+    {
+        $fakeFfmpeg = sys_get_temp_dir() . '/ncvp_fake_ffmpeg_ctrl_' . bin2hex(random_bytes(4)) . '.sh';
+        file_put_contents($fakeFfmpeg, "#!/bin/sh\nprintf 'TRANSCODED_MP4'\n");
+        chmod($fakeFfmpeg, 0755);
+
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null) => match ($k) {
+            'path' => '/movie.avi',
+            'transcode' => '1',
+            'start' => '0',
+            default => $d,
+        });
+
+        $inStream = fopen('php://memory', 'r+');
+        $this->assertIsResource($inStream);
+        fwrite($inStream, 'AVI_SOURCE');
+        rewind($inStream);
+
+        $file = $this->createMock(File::class);
+        $file->method('getName')->willReturn('movie.avi');
+        $file->method('getSize')->willReturn(10);
+        $file->method('getMTime')->willReturn(1700000123);
+        $file->method('fopen')->willReturn($inStream);
+
+        $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
+        $cachePrefix = 'blk_' . hash('sha256', 'alice|rk1|/movie.avi|10|1700000123');
+        $transcodeKey = hash('sha256', $cachePrefix . '|0');
+        $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
+        @unlink($cachedMp4);
+
+        try {
+            $folderService = $this->createMock(FolderConfigService::class);
+            $folderService->method('getEffectiveRoots')->willReturn([['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']]);
+
+            $resolver = $this->createMock(SafeNodeResolver::class);
+            $resolver->method('resolveFileInRoot')->willReturn(['file' => $file, 'relativePath' => '/movie.avi']);
+
+            $config = $this->createMock(\OCP\IConfig::class);
+            $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = '') => match ($k) {
+                'ffmpeg_enabled' => '1',
+                'ffmpeg_path' => $fakeFfmpeg,
+                default => $d,
+            });
+
+            $user = $this->createMock(IUser::class);
+            $user->method('getUID')->willReturn('alice');
+            $userSession = $this->createMock(IUserSession::class);
+            $userSession->method('isLoggedIn')->willReturn(true);
+            $userSession->method('getUser')->willReturn($user);
+
+            $l10n = $this->createMock(IL10N::class);
+            $l10n->method('t')->willReturnCallback(static fn (string $t) => $t);
+
+            $catalogService = $this->createMock(VideoCatalogService::class);
+            $catalogService->method('isSupportedVideoFilename')->willReturn(true);
+
+            $controller = new StreamController(
+                'folder_video_player',
+                $request,
+                $folderService,
+                $resolver,
+                $catalogService,
+                new MediaStreamService(),
+                new FfmpegService($config),
+                $this->createMock(PlaybackSessionService::class),
+                $userSession,
+                $this->createMock(ISession::class),
+                $this->createMock(IPreview::class),
+                $l10n,
+                $this->createMock(ICacheFactory::class)
+            );
+
+            $resp = $controller->stream('rk1');
+            $this->assertInstanceOf(\OCP\AppFramework\Http\ICallbackResponse::class, $resp);
+
+            $output = new class implements \OCP\AppFramework\Http\IOutput {
+                public string $buffer = '';
+                public function setOutput(string $out): void
+                {
+                    $this->buffer .= $out;
+                }
+            };
+            $resp->callback($output);
+
+            $this->assertSame('TRANSCODED_MP4', $output->buffer);
+            $this->assertFileExists($cachedMp4);
+        } finally {
+            @unlink($cachedMp4);
+            @unlink($fakeFfmpeg);
+        }
+    }
 }
