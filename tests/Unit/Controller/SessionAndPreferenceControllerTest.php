@@ -128,4 +128,36 @@ class SessionAndPreferenceControllerTest extends TestCase
         $this->assertSame(Http::STATUS_OK, $upd->getStatus());
         $this->assertSame(1.25, $upd->getData()['preferences']['playbackRate']);
     }
+
+    public function testSessionControllerHandlesUnauthorizedAndDomainExceptions(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturn('');
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $anonSession = $this->createMock(IUserSession::class);
+        $anonSession->method('isLoggedIn')->willReturn(false);
+
+        $sessionService = $this->createMock(PlaybackSessionService::class);
+        $sessionService->method('startSession')->willThrowException(new \InvalidArgumentException('bad'));
+        $sessionService->method('heartbeat')->willThrowException(new \OCP\Files\NotFoundException('missing'));
+        $sessionService->method('closeSession')->willThrowException(new \OCP\Files\NotPermittedException('denied'));
+
+        $anonCtrl = new SessionController('folder_video_player', $request, $sessionService, $anonSession, $l10n);
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->start()->getStatus());
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->listActive()->getStatus());
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $authSession = $this->createMock(IUserSession::class);
+        $authSession->method('isLoggedIn')->willReturn(true);
+        $authSession->method('getUser')->willReturn($user);
+
+        $authCtrl = new SessionController('folder_video_player', $request, $sessionService, $authSession, $l10n);
+        $this->assertSame(Http::STATUS_BAD_REQUEST, $authCtrl->start()->getStatus());
+        $this->assertSame(Http::STATUS_NOT_FOUND, $authCtrl->heartbeat('tok')->getStatus());
+        $this->assertSame(Http::STATUS_FORBIDDEN, $authCtrl->close('tok')->getStatus());
+        $this->assertSame(Http::STATUS_FORBIDDEN, $authCtrl->closeBeacon('tok')->getStatus());
+    }
 }

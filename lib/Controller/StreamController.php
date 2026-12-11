@@ -100,7 +100,7 @@ class StreamController extends Controller
     ): Response {
         $fileSize = (int) $file->getSize();
         $mtime = (int) $file->getMTime();
-        $cachePrefix = 'blk_' . hash('sha256', $userId . '|' . $rootId . '|' . $relativePath . '|' . $fileSize . '|' . $mtime);
+        $cachePrefix = 'blk2_' . hash('sha256', $userId . '|' . $rootId . '|' . $relativePath . '|' . $fileSize . '|' . $mtime);
         $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
         $transcodeKey = hash('sha256', $cachePrefix . '|' . (int) round($startSeconds));
         $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
@@ -121,7 +121,8 @@ class StreamController extends Controller
             $fileSize,
             $cachePrefix,
             $cacheDir,
-            $cachedMp4
+            $cachedMp4,
+            $file
         );
     }
 
@@ -134,10 +135,11 @@ class StreamController extends Controller
         int $fileSize,
         string $cachePrefix,
         string $cacheDir,
-        string $cachedMp4
+        string $cachedMp4,
+        \OCP\Files\File $file
     ): Response {
         $ffmpegService = $this->ffmpegService;
-        return new class($stream, $startSeconds, $ffmpegService, $fileSize, $cachePrefix, $cacheDir, $cachedMp4) extends Response implements ICallbackResponse {
+        return new class($stream, $startSeconds, $ffmpegService, $fileSize, $cachePrefix, $cacheDir, $cachedMp4, $file) extends Response implements ICallbackResponse {
             private bool $writeFailed = false;
 
             /**
@@ -150,7 +152,8 @@ class StreamController extends Controller
                 private int $fileSize,
                 private string $cachePrefix,
                 private string $cacheDir,
-                private string $cachedMp4
+                private string $cachedMp4,
+                private \OCP\Files\File $file
             ) {
                 $this->setStatus(Http::STATUS_OK);
                 $this->addHeader('Content-Type', 'video/mp4');
@@ -167,6 +170,7 @@ class StreamController extends Controller
                 $partHandle = @fopen($partMp4, 'wb');
                 $this->writeFailed = false;
 
+                $file = $this->file;
                 $this->ffmpegService->transcodeStreamToCallback(
                     $this->stream,
                     $this->startSeconds,
@@ -181,7 +185,8 @@ class StreamController extends Controller
                         @flush();
                     },
                     $this->fileSize,
-                    $this->cachePrefix
+                    $this->cachePrefix,
+                    static fn () => $file->fopen('r')
                 );
 
                 if (is_resource($partHandle)) {

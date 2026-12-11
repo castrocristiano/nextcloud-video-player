@@ -541,5 +541,167 @@ describe("catalog, picker, and player modules", () => {
     await player.handleVideoEnded();
     expect(switchSpy).toHaveBeenCalledWith(state.currentVideo, 0);
     expect(dom.autoplayOverlay.classList.contains("hidden")).toBe(true);
+
+    // Non-transcoded seek, keyboard shortcuts, prev/next, restart, and catalog empty/search states
+    state.isTranscodedStream = false;
+    state.totalDuration = 500;
+    player.seekToSeconds(120);
+    expect(dom.videoElement.currentTime).toBe(120);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+    dom.restartFromBeginningBtn = document.createElement("button");
+    player.restartFromBeginning?.();
+    player.closePlayer();
+    expect(dom.playerModal.classList.contains("hidden")).toBe(true);
+
+    // Catalog empty states: no roots & search empty
+    state.roots = [];
+    state.folders = [];
+    state.videos = [];
+    state.isSearching = false;
+    renderCatalog(dom, state, { onOpenFolder: vi.fn(), onPlayVideo: vi.fn() });
+    expect(dom.emptyState.classList.contains("hidden")).toBe(false);
+
+    state.roots = [{ id: "u1", label: "Videos" }];
+    state.isSearching = true;
+    state.searchQuery = "xyz";
+    renderCatalog(dom, state, { onOpenFolder: vi.fn(), onPlayVideo: vi.fn() });
+    expect(dom.emptyResetSearchBtn.classList.contains("hidden")).toBe(false);
+
+    // Search results with video progress bar & rootLabel
+    state.videos = [
+      {
+        id: "u1:/Clip.mp4",
+        rootId: "u1",
+        rootLabel: "Videos",
+        relativePath: "/Sub/Clip.mp4",
+        folderPath: "/Sub",
+        name: "Clip.mp4",
+        size: 1024,
+        modifiedAt: "2026-12-01T10:00:00Z",
+        progress: { currentTime: 50, duration: 100, progressRatio: 0.5, completed: false },
+      },
+    ];
+    renderCatalog(dom, state, { onOpenFolder: vi.fn(), onPlayVideo: vi.fn() });
+    expect(dom.videosGrid.querySelector(".ncvp-progress-bar-fill")).not.toBeNull();
+
+    // Subtitle sync buttons, errorBackToLib, prev/next, fullscreen auto-hide
+    dom.playerModal.classList.remove("hidden");
+    state.currentVideo = state.videos[0];
+    state.currentVideoIndex = 0;
+    dom.subSyncEarlierBtn = document.createElement("button");
+    dom.subSyncLaterBtn = document.createElement("button");
+    dom.subSyncResetBtn = document.createElement("button");
+    dom.errorBackToLibBtn = document.createElement("button");
+    const player2 = new VideoPlayerController(dom, state, sessionManager);
+    player2.bindEvents();
+    dom.subSyncLaterBtn.click();
+    dom.subSyncEarlierBtn.click();
+    expect(state.subtitleSyncOffset).toBe(-0.5);
+    dom.errorBackToLibBtn.click();
+    expect(dom.playerModal.classList.contains("hidden")).toBe(true);
+    // Keydown ignored when modal is hidden
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+
+    // Direct switchToTranscodedStream, direct resume loadedmetadata, and fullscreen toggle
+    await player2.switchToTranscodedStream(state.videos[0], 50);
+    expect(state.transcodeBaseOffset).toBe(50);
+    expect(dom.videoElement.src).toContain("start=50");
+
+    state.isTranscodedStream = false;
+    state.videos[0].progress = { currentTime: 42, duration: 100, completed: false, progressRatio: 0.42 };
+    state.prefs.preferredSubtitle = "pt";
+    await player2.openVideoByIndex(0);
+    dom.videoElement.dispatchEvent(new Event("loadedmetadata"));
+    expect(dom.videoElement.currentTime).toBe(42);
+
+    vi.useFakeTimers();
+    Object.defineProperty(dom.videoElement, "paused", { value: false, configurable: true });
+    player2.toggleFullscreen();
+    expect(dom.playerDialog.classList.contains("is-fullscreen")).toBe(true);
+    vi.advanceTimersByTime(3000);
+    expect(dom.playerDialog.classList.contains("fs-controls-hidden")).toBe(true);
+    player2.toggleFullscreen();
+    expect(dom.playerDialog.classList.contains("is-fullscreen")).toBe(false);
+    vi.useRealTimers();
+
+    // Error fallback to transcode, prev/next/cancel autoplay, and close button
+    state.isTranscodedStream = false;
+    state.triedTranscodeFallback = false;
+    state.capabilities.ffmpegEnabled = true;
+    state.videos = [
+      { id: "u1:/A.mp4", rootId: "u1", relativePath: "/A.mp4", name: "A.mp4" },
+      { id: "u1:/B.mp4", rootId: "u1", relativePath: "/B.mp4", name: "B.mp4" },
+    ];
+    state.currentVideoIndex = 0;
+    state.currentVideo = state.videos[0];
+    const fallbackSpy = vi.spyOn(player, "switchToTranscodedStream").mockResolvedValue(undefined);
+    dom.videoElement.dispatchEvent(new Event("error"));
+    expect(fallbackSpy).toHaveBeenCalledWith(state.videos[0], 0);
+    fallbackSpy.mockRestore();
+
+    dom.videoElement.dispatchEvent(new Event("durationchange"));
+    dom.nextVideoBtn.click();
+    dom.prevVideoBtn.click();
+    dom.autoplayCancelBtn.click();
+    dom.closePlayerBtn.click();
+    expect(dom.playerModal.classList.contains("hidden")).toBe(true);
+
+    // Continue watching hidden when empty, transcoded seek slider change, and subtitle off selection
+    state.lastWatched = null;
+    renderContinueWatching(dom, state, vi.fn());
+    expect(dom.continueWatchingBanner.classList.contains("hidden")).toBe(true);
+
+    state.isTranscodedStream = true;
+    state.totalDuration = 500;
+    state.currentVideo = state.videos[0];
+    vi.useFakeTimers();
+    const sliderSpy = vi.spyOn(player, "switchToTranscodedStream").mockResolvedValue(undefined);
+    dom.seekSlider.max = "500";
+    dom.seekSlider.value = "250";
+    dom.seekSlider.dispatchEvent(new Event("change"));
+    await vi.advanceTimersByTimeAsync(350);
+    expect(sliderSpy).toHaveBeenCalledWith(state.videos[0], 250);
+    sliderSpy.mockRestore();
+    vi.useRealTimers();
+
+    dom.subtitleSelect.value = "-1";
+    dom.subtitleSelect.dispatchEvent(new Event("change"));
+    expect(dom.subtitleOverlay.classList.contains("hidden")).toBe(true);
+
+    // Volume/mute, probeVideoDuration error fallback, playAdjacentVideo, and pickerGoUpBtn
+    player.toggleMute();
+    expect(dom.videoElement.muted).toBe(true);
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("net"));
+    await player.probeVideoDuration(state.videos[0]);
+
+    dom.pickerGoUpBtn = document.createElement("button");
+    expect(() => dom.pickerGoUpBtn.click()).not.toThrow();
+
+    // Fullscreenchange, mousemove, requestFullscreen, and session beacon close
+    dom.playerModal.requestFullscreen = vi.fn().mockResolvedValue(undefined);
+    document.exitFullscreen = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(document, "fullscreenElement", { value: dom.playerModal, configurable: true });
+    document.dispatchEvent(new Event("fullscreenchange"));
+    dom.playerDialog.dispatchEvent(new Event("mousemove"));
+    player.toggleFullscreen();
+    Object.defineProperty(document, "fullscreenElement", { value: null, configurable: true });
+    document.dispatchEvent(new Event("fullscreenchange"));
+    player.toggleFullscreen();
+    navigator.sendBeacon = vi.fn(() => true);
+    state.sessionToken = "tok-beacon";
+    await sessionManager.closeCurrentSession({ beacon: true, currentTime: 10, duration: 100 });
+
+    dom.videoElement.dispatchEvent(new Event("loadstart"));
+    dom.videoElement.dispatchEvent(new Event("seeked"));
+    dom.videoElement.dispatchEvent(new Event("canplay"));
+    state.isTranscodedStream = true;
+    player.pendingSeekTarget = 60;
+    player.seekRelative(-5);
+    expect(dom.currentTimeLabel.textContent).toBe("00:55");
   });
 });

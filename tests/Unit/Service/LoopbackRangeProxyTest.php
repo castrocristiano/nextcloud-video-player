@@ -129,4 +129,53 @@ class LoopbackRangeProxyTest extends TestCase
 
         $this->assertSame('CDEFGH', $received);
     }
+
+    public function testServeReopensStreamWhenInitialHandleFailsAfterEof(): void
+    {
+        $server = @stream_socket_server('tcp://127.0.0.1:0');
+        if (!is_resource($server)) {
+            $this->markTestSkipped('Local TCP socket binding not available');
+        }
+
+        // Initial stream is already at EOF (simulates user-space stream wrapper stuck at eof=1)
+        $exhausted = fopen('php://memory', 'r+');
+        $this->assertIsResource($exhausted);
+        while (!feof($exhausted)) {
+            fread($exhausted, 8192);
+        }
+
+        $reopenCount = 0;
+        $reopener = static function () use (&$reopenCount) {
+            $reopenCount++;
+            $fresh = fopen('php://memory', 'r+');
+            if (is_resource($fresh)) {
+                fwrite($fresh, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+                rewind($fresh);
+            }
+            return $fresh;
+        };
+
+        $proxy = new LoopbackRangeProxy();
+        $received = '';
+
+        $proxy->serve(
+            $exhausted,
+            26,
+            $server,
+            static fn (string $url): array => [
+                PHP_BINARY,
+                '-r',
+                '$ctx = stream_context_create(["http" => ["header" => "Range: bytes=2-7\r\n"]]); echo file_get_contents($argv[1], false, $ctx);',
+                $url,
+            ],
+            static function (string $chunk) use (&$received): void {
+                $received .= $chunk;
+            },
+            'reopen_prefix',
+            $reopener
+        );
+
+        $this->assertSame(1, $reopenCount);
+        $this->assertSame('CDEFGH', $received);
+    }
 }

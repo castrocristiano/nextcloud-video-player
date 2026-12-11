@@ -251,4 +251,92 @@ class PlaybackSessionServiceTest extends TestCase
         $this->expectException(NotPermittedException::class);
         $service->validateStreamingSession('bob', $aliceSession['sessionToken'], 'global1', '/Shared.avi');
     }
+
+    public function testConcurrentSessionLimitAndRevokeAllForUser(): void
+    {
+        $active = new PlaybackSessionEntity();
+        $active->setId(1);
+        $active->setSessionToken('active-tok');
+        $active->setUserId('alice');
+        $active->setRootKey('rk1');
+        $active->setRelativePath('/A.mp4');
+        $active->setStreamMode('direct');
+        $active->setStatus('active');
+        $active->setStartedAt(time());
+        $active->setLastHeartbeatAt(time());
+        $active->setExpiresAt(time() + 180);
+
+        $mapper = $this->createMock(PlaybackSessionMapper::class);
+        $mapper->method('findActiveForUser')->willReturn([$active]);
+        $mapper->expects($this->once())->method('revokeAllForUser')->willReturn(1);
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn([['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']]);
+
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')->willReturn([
+            'root' => ['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global'],
+            'rootFolder' => $this->createMock(Folder::class),
+            'file' => $this->createMock(File::class),
+            'relativePath' => '/B.mp4',
+        ]);
+
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => match ($k) {
+            'max_concurrent_sessions' => '1',
+            default => $d,
+        });
+
+        $service = new PlaybackSessionService($mapper, $folderService, $resolver, $this->createMock(ProgressService::class), $config);
+        $this->assertSame(1, $service->revokeAllForUser('alice'));
+
+        $this->expectException(\OCA\FolderVideoPlayer\Service\ConcurrentSessionLimitException::class);
+        $service->startSession('alice', 'rk1', '/B.mp4');
+    }
+
+    public function testHeartbeatSavesProgressAndCloseSessionMarksEnded(): void
+    {
+        $entity = new PlaybackSessionEntity();
+        $entity->setId(5);
+        $entity->setSessionToken('tok-hb');
+        $entity->setUserId('alice');
+        $entity->setRootKey('rk1');
+        $entity->setRelativePath('/A.mp4');
+        $entity->setStreamMode('direct');
+        $entity->setStatus('active');
+        $entity->setStartedAt(time() - 10);
+        $entity->setLastHeartbeatAt(time() - 10);
+        $entity->setExpiresAt(time() + 180);
+
+        $mapper = $this->createMock(PlaybackSessionMapper::class);
+        $mapper->method('findByToken')->with('tok-hb')->willReturn($entity);
+        $mapper->expects($this->exactly(2))->method('update');
+
+        $progressService = $this->createMock(ProgressService::class);
+        $progressService->expects($this->exactly(2))->method('saveProgress')->willReturn([
+            'rootId' => 'rk1',
+            'relativePath' => '/A.mp4',
+            'currentTime' => 45.0,
+            'duration' => 120.0,
+            'progressRatio' => 0.375,
+            'completed' => false,
+            'updatedAt' => time(),
+        ]);
+
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturn('180');
+
+        $service = new PlaybackSessionService(
+            $mapper,
+            $this->createMock(FolderConfigService::class),
+            $this->createMock(SafeNodeResolver::class),
+            $progressService,
+            $config
+        );
+
+        $hb = $service->heartbeat('alice', 'tok-hb', 45.0, 120.0, 'paused');
+        $this->assertSame('paused', $hb['status']);
+        $closed = $service->closeSession('alice', 'tok-hb', 120.0, 120.0, true);
+        $this->assertSame('ended', $closed['status']);
+    }
 }

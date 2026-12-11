@@ -29,6 +29,7 @@ class LoopbackRangeProxy
      * @param resource $server
      * @param callable(string): list<string> $commandBuilder
      * @param callable(string): void $writer
+     * @param null|callable(): (resource|false) $streamReopener
      */
     public function serve(
         $inputStream,
@@ -36,7 +37,8 @@ class LoopbackRangeProxy
         $server,
         callable $commandBuilder,
         callable $writer,
-        ?string $cacheKeyPrefix = null
+        ?string $cacheKeyPrefix = null,
+        ?callable $streamReopener = null
     ): void {
         $address = @stream_socket_get_name($server, false);
         if (!is_string($address) || $address === '') {
@@ -73,16 +75,19 @@ class LoopbackRangeProxy
         /** @var array<int, array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool}> $clients */
         $clients = [];
 
+        /** @var array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string, streamReopener: ?callable} $loopContext */
+        $loopContext = [
+            'inputStream' => $inputStream,
+            'fileSize' => $fileSize,
+            'token' => $token,
+            'server' => $server,
+            'pipes' => $pipes,
+            'blockCache' => $blockCache,
+            'cacheKeyPrefix' => $cacheKeyPrefix,
+            'streamReopener' => $streamReopener,
+        ];
+
         try {
-            $loopContext = [
-                'inputStream' => $inputStream,
-                'fileSize' => $fileSize,
-                'token' => $token,
-                'server' => $server,
-                'pipes' => $pipes,
-                'blockCache' => $blockCache,
-                'cacheKeyPrefix' => $cacheKeyPrefix,
-            ];
             $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer);
         } finally {
             foreach ($clients as $c) {
@@ -98,8 +103,8 @@ class LoopbackRangeProxy
             @proc_terminate($process);
             @proc_close($process);
             @fclose($server);
-            if (is_resource($inputStream)) {
-                @fclose($inputStream);
+            if (is_resource($loopContext['inputStream'])) {
+                @fclose($loopContext['inputStream']);
             }
         }
     }
@@ -207,12 +212,12 @@ class LoopbackRangeProxy
     }
 
     /**
-     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string} $ctx
+     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string, streamReopener: ?callable} $ctx
      * @param array<int, array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool}> $clients
      * @param array<int, string> $memBlocks
      * @param callable(string): void $writer
      */
-    private function runLoopbackEventLoop(array $ctx, array &$clients, array &$memBlocks, callable $writer): void
+    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer): void
     {
         $server = $ctx['server'];
         $pipes = $ctx['pipes'];
@@ -303,13 +308,13 @@ class LoopbackRangeProxy
     }
 
     /**
-     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string} $ctx
+     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string, streamReopener: ?callable} $ctx
      * @param array<int, array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool}> $clients
      * @param list<resource> $read
      * @param null|list<resource> $writeParam
      * @param array<int, string> $memBlocks
      */
-    private function serviceLoopbackClients(array $ctx, array &$clients, array $read, ?array $writeParam, array &$memBlocks): void
+    private function serviceLoopbackClients(array &$ctx, array &$clients, array $read, ?array $writeParam, array &$memBlocks): void
     {
         foreach ($clients as $cid => &$c) {
             if (!$this->readLoopbackClientRequest($c, $read, $ctx['token'], $ctx['fileSize'])) {
@@ -350,21 +355,18 @@ class LoopbackRangeProxy
     }
 
     /**
-     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string} $ctx
+     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string, streamReopener: ?callable} $ctx
      * @param array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool} $client
      * @param array<int, string> $memBlocks
      */
-    private function writeLoopbackClientResponse(array $ctx, array &$client, array &$memBlocks): bool
+    private function writeLoopbackClientResponse(array &$ctx, array &$client, array &$memBlocks): bool
     {
         if ($client['buf'] === '' && $client['rem'] > 0) {
-            $chunk = $this->readCachedSeekableChunk(
-                $ctx['inputStream'],
+            $chunk = $this->readChunkForContext(
+                $ctx,
                 $client['pos'],
                 min(131072, $client['rem']),
-                $ctx['fileSize'],
-                $memBlocks,
-                $ctx['blockCache'],
-                $ctx['cacheKeyPrefix']
+                $memBlocks
             );
             if ($chunk === '') {
                 $client['rem'] = 0;
@@ -386,6 +388,45 @@ class LoopbackRangeProxy
         }
 
         return !($client['buf'] === '' && $client['rem'] <= 0);
+    }
+
+    /**
+     * @param array{inputStream: resource, fileSize: int, token: string, server: resource, pipes: array<int, resource>, blockCache: ?ICache, cacheKeyPrefix: ?string, streamReopener: ?callable} $ctx
+     * @param array<int, string> $memBlocks
+     */
+    private function readChunkForContext(array &$ctx, int $offset, int $length, array &$memBlocks): string
+    {
+        $chunk = $this->readCachedSeekableChunk(
+            $ctx['inputStream'],
+            $offset,
+            $length,
+            $ctx['fileSize'],
+            $memBlocks,
+            $ctx['blockCache'],
+            $ctx['cacheKeyPrefix']
+        );
+
+        $reopener = $ctx['streamReopener'] ?? null;
+        if ($chunk === '' && $offset < $ctx['fileSize'] && $length > 0 && is_callable($reopener)) {
+            if (is_resource($ctx['inputStream'])) {
+                @fclose($ctx['inputStream']);
+            }
+            $reopened = $reopener();
+            if (is_resource($reopened)) {
+                $ctx['inputStream'] = $reopened;
+                $chunk = $this->readCachedSeekableChunk(
+                    $ctx['inputStream'],
+                    $offset,
+                    $length,
+                    $ctx['fileSize'],
+                    $memBlocks,
+                    $ctx['blockCache'],
+                    $ctx['cacheKeyPrefix']
+                );
+            }
+        }
+
+        return $chunk;
     }
 
     /**

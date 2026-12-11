@@ -106,5 +106,38 @@ class VideoCatalogServiceTest extends TestCase
         $search = $catalogService->searchVideos('alice', 'interSTELLAR', 'date_desc');
         $this->assertCount(1, $search['videos']);
         $this->assertSame('Interstellar.mp4', $search['videos'][0]['name']);
+
+        // Empty query returns empty results
+        $emptySearch = $catalogService->searchVideos('alice', '   ');
+        $this->assertSame([], $emptySearch['videos']);
+        $this->assertSame('video/mp4', $catalogService->getMimeTypeForFilename('clip.mp4'));
+        $this->assertSame('application/octet-stream', $catalogService->getMimeTypeForFilename('clip.unknown'));
+
+        // Cache hit updates progress from progressService
+        $cache = $this->createMock(\OCP\ICache::class);
+        $cache->method('get')->willReturn([
+            'root' => ['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global'],
+            'currentPath' => '/',
+            'breadcrumbs' => [],
+            'folders' => [],
+            'videos' => [['relativePath' => '/Interstellar.mp4', 'progress' => null]],
+        ]);
+        $cacheFactory = $this->createMock(\OCP\ICacheFactory::class);
+        $cacheFactory->method('createDistributed')->willReturn($cache);
+        $cachedCatalog = new VideoCatalogService($folderService, $resolver, new SubtitleService(), $progressService, $cacheFactory);
+        $hit = $cachedCatalog->listFolder('alice', 'rk1', '', 'name_asc', false);
+        $this->assertCount(1, $hit['videos']);
+
+        // Non-folder target throws NotFoundException
+        $fileResolver = $this->createMock(SafeNodeResolver::class);
+        $fileResolver->method('resolveNodeInRoot')->willReturn([
+            'root' => ['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global'],
+            'rootFolder' => $this->createMock(Folder::class),
+            'node' => $this->createMock(File::class),
+            'relativePath' => '/Interstellar.mp4',
+        ]);
+        $badCatalog = new VideoCatalogService($folderService, $fileResolver, new SubtitleService(), $progressService);
+        $this->expectException(\OCP\Files\NotFoundException::class);
+        $badCatalog->listFolder('alice', 'rk1', '/Interstellar.mp4');
     }
 }

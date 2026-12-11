@@ -149,6 +149,20 @@ class FolderConfigServiceTest extends TestCase
         $mapper->method('findByRootKey')->with($roots[0]['id'])->willReturn($inserted[0]);
         $mapper->expects($this->once())->method('delete');
         $service->removeUserFolder('alice', $roots[0]['id']);
+
+        // Browse subfolder & skip missing root in getEffectiveRoots
+        $subBrowse = $service->browseUserDirectories('alice', '/Series');
+        $this->assertSame('/Series', $subBrowse['currentPath']);
+        $subBrowse2 = $service->browseUserDirectories('alice', '/');
+        $this->assertCount(1, $subBrowse2['directories']);
+
+        // getEffectiveRoots skips unreadable/missing folders
+        $missingUserFolder = $this->createMock(Folder::class);
+        $missingUserFolder->method('nodeExists')->willReturn(false);
+        $missingRootFolder = $this->createMock(IRootFolder::class);
+        $missingRootFolder->method('getUserFolder')->willReturn($missingUserFolder);
+        $missingService = new FolderConfigService($mapper, $missingRootFolder, new SafeNodeResolver($missingRootFolder));
+        $this->assertSame([], $missingService->getEffectiveRoots('alice'));
     }
 
     public function testSaveGlobalFoldersDeduplicatesAndPersists(): void
