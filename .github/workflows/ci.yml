@@ -7,6 +7,7 @@ on:
       - main
       - 'phase/**'
       - 'feature/**'
+      - 'fix/**'
       - 'hotfix/**'
       - 'hotfix*'
   pull_request:
@@ -160,11 +161,11 @@ jobs:
             sonarsource/sonar-scanner-cli:latest \
             -Dsonar.qualitygate.wait=true
 
-  # Abre PR de branch de fase ou feature → develop (ou main se develop não existir no remoto)
+  # Abre PR de branch de fase, feature ou fix → develop (ou main se develop não existir no remoto)
   auto-pr-to-develop:
     name: Open PR to develop
     needs: [build-and-test]
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/phase/') || startsWith(github.ref, 'refs/heads/feature/'))
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/phase/') || startsWith(github.ref, 'refs/heads/feature/') || startsWith(github.ref, 'refs/heads/fix/'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -192,11 +193,15 @@ jobs:
           if [ -n "$EXISTING_PR" ]; then
             echo "Pull Request #$EXISTING_PR já existe de $BRANCH para $TARGET_BASE."
           else
+            PR_PREFIX="feat"
+            if [[ "$BRANCH" == fix/* ]]; then
+              PR_PREFIX="fix"
+            fi
             echo "Criando Pull Request de $BRANCH para $TARGET_BASE..."
             if ! gh pr create \
               --base "$TARGET_BASE" \
               --head "$BRANCH" \
-              --title "feat: $BRANCH" \
+              --title "${PR_PREFIX}: $BRANCH" \
               --body $'### Pull Request Automatizado\n\nEste PR foi aberto automaticamente pela esteira de CI após a conclusão bem-sucedida das validações OpenSpec, XSD da App Store, lint, testes unitários e SonarQube no branch `'"$BRANCH"$'`.\n\n#### Verificações Realizadas\n- [x] Validação estrita do OpenSpec (`openspec validate --all --strict`)\n- [x] Validação XSD de `appinfo/info.xml` contra o schema oficial da Nextcloud App Store\n- [x] Lint e análise estática (PHPStan / ESLint)\n- [x] Execução de testes unitários com cobertura (PHPUnit / Vitest)\n- [x] Quality Gate do SonarQube aprovado'; then
               echo "::warning::Não foi possível criar o PR automaticamente via GITHUB_TOKEN. Ative 'Allow GitHub Actions to create and approve pull requests' em https://github.com/${GITHUB_REPOSITORY}/settings/actions ou abra manualmente em https://github.com/${GITHUB_REPOSITORY}/compare/${TARGET_BASE}...${BRANCH}?expand=1"
             fi

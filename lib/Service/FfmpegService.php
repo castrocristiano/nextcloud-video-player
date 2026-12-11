@@ -236,6 +236,15 @@ class FfmpegService
             $cmd,
             '-i',
             $inputPath,
+        );
+
+        if ($safeStart > 0.0) {
+            $cmd[] = '-avoid_negative_ts';
+            $cmd[] = 'make_zero';
+        }
+
+        array_push(
+            $cmd,
             '-c:v',
             'libx264',
             '-preset',

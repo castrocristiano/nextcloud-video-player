@@ -92,6 +92,8 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
         $cmd = $ffmpeg->buildTranscodeCommand('/tmp/video.avi', 35.5);
         $this->assertContains('-ss', $cmd);
         $this->assertContains('35.5', $cmd);
+        $this->assertContains('-avoid_negative_ts', $cmd);
+        $this->assertContains('make_zero', $cmd);
         $this->assertContains('frag_keyframe+empty_moov+default_base_moof', $cmd);
     }
 

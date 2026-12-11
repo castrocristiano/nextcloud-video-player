@@ -45,6 +45,7 @@ export function createAppState(initialUserId = "") {
     currentVideo: null,
     activeSessionToken: "",
     triedTranscodeFallback: false,
+    triedResumeFallback: false,
     isTranscodedStream: false,
     transcodeBaseOffset: 0,
     subtitleSyncOffset: 0,
