@@ -80,5 +80,18 @@ class ConfigControllerTest extends TestCase
         $browseResp = $controller->browseUserFolders();
         $this->assertSame(Http::STATUS_OK, $browseResp->getStatus());
         $this->assertSame('/Movies', $browseResp->getData()['currentPath']);
+
+        $badReq = $this->createMock(IRequest::class);
+        $badReq->method('getParam')->willReturn('not-an-array');
+        $badService = $this->createMock(FolderConfigService::class);
+        $badService->method('browseUserDirectories')->willThrowException(new \OCP\Files\NotFoundException('missing'));
+        $badCtrl = new ConfigController('folder_video_player', $badReq, $badService, $ffmpegService, $userSession, $l10n);
+        $this->assertSame(Http::STATUS_BAD_REQUEST, $badCtrl->addUserRoots()->getStatus());
+        $this->assertSame(Http::STATUS_NOT_FOUND, $badCtrl->browseUserFolders()->getStatus());
+
+        $anonSession = $this->createMock(IUserSession::class);
+        $anonSession->method('isLoggedIn')->willReturn(false);
+        $anonCtrl = new ConfigController('folder_video_player', $badReq, $badService, $ffmpegService, $anonSession, $l10n);
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->listRoots()->getStatus());
     }
 }

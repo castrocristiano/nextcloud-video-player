@@ -302,7 +302,7 @@ class StreamAndPageControllerTest extends TestCase
         if (!is_dir($cacheDir)) {
             mkdir($cacheDir, 0770, true);
         }
-        $cachePrefix = 'blk_' . hash('sha256', 'alice|rk1|/clip.mkv|500|1700000000');
+        $cachePrefix = 'blk2_' . hash('sha256', 'alice|rk1|/clip.mkv|500|1700000000');
         $transcodeKey = hash('sha256', $cachePrefix . '|0');
         $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
         file_put_contents($cachedMp4, 'FTYPMP4DATA');
@@ -382,7 +382,7 @@ class StreamAndPageControllerTest extends TestCase
         $file->method('fopen')->willReturn($inStream);
 
         $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
-        $cachePrefix = 'blk_' . hash('sha256', 'alice|rk1|/movie.avi|10|1700000123');
+        $cachePrefix = 'blk2_' . hash('sha256', 'alice|rk1|/movie.avi|10|1700000123');
         $transcodeKey = hash('sha256', $cachePrefix . '|0');
         $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
         @unlink($cachedMp4);
@@ -447,5 +447,176 @@ class StreamAndPageControllerTest extends TestCase
             @unlink($cachedMp4);
             @unlink($fakeFfmpeg);
         }
+    }
+
+    public function testThumbnailAndProbeDisabledAndRangeNotSatisfiable(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null) => match ($k) {
+            'path' => '/clip.mp4',
+            default => $d,
+        });
+        $request->method('getHeader')->willReturn('bytes=99999-100000');
+
+        $file = $this->createMock(File::class);
+        $file->method('getName')->willReturn('clip.mp4');
+        $file->method('getSize')->willReturn(500);
+        $file->method('getMTime')->willReturn(1700000000);
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn([['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']]);
+
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')->willReturn(['file' => $file, 'relativePath' => '/clip.mp4']);
+
+        $config = $this->createMock(\OCP\IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = '') => match ($k) {
+            'ffmpeg_enabled' => '0',
+            default => $d,
+        });
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnCallback(static fn (string $t) => $t);
+
+        $catalogService = $this->createMock(VideoCatalogService::class);
+        $catalogService->method('isSupportedVideoFilename')->willReturn(true);
+        $catalogService->method('getMimeTypeForFilename')->willReturn('video/mp4');
+
+        $preview = $this->createMock(IPreview::class);
+        $preview->method('getPreview')->willThrowException(new \OCP\Files\NotFoundException('no preview'));
+
+        $controller = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $resolver,
+            $catalogService,
+            new MediaStreamService(),
+            new FfmpegService($config),
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $preview,
+            $l10n,
+            $this->createMock(ICacheFactory::class)
+        );
+
+        $probeResp = $controller->probe('rk1');
+        $this->assertSame(Http::STATUS_OK, $probeResp->getStatus());
+        $this->assertFalse($probeResp->getData()['canTranscode']);
+
+        $thumbResp = $controller->thumbnail('rk1');
+        $this->assertSame(Http::STATUS_OK, $thumbResp->getStatus());
+        $this->assertSame('image/svg+xml', $thumbResp->getHeaders()['Content-Type']);
+
+        $streamResp = $controller->stream('rk1');
+        $this->assertSame(Http::STATUS_REQUEST_RANGE_NOT_SATISFIABLE, $streamResp->getStatus());
+    }
+
+    public function testStreamUnsupportedAndProbeErrorsAndValidThumbnail(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturn('/notes.txt');
+
+        $file = $this->createMock(File::class);
+        $file->method('getName')->willReturn('notes.txt');
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn([['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']]);
+
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')->willReturn(['file' => $file, 'relativePath' => '/notes.txt']);
+
+        $config = $this->createMock(\OCP\IConfig::class);
+        $config->method('getAppValue')->willReturn('1');
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $catalogService = $this->createMock(VideoCatalogService::class);
+        $catalogService->method('isSupportedVideoFilename')->willReturn(false);
+
+        $previewImg = $this->createMock(\OCP\IImage::class);
+        $previewImg->method('mimeType')->willReturn('image/png');
+        $previewImg->method('data')->willReturn('PNGDATA');
+        $preview = $this->createMock(IPreview::class);
+        $preview->method('getPreview')->willReturn($previewImg);
+
+        $controller = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $resolver,
+            $catalogService,
+            new MediaStreamService(),
+            new FfmpegService($config),
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $preview,
+            $l10n,
+            $this->createMock(ICacheFactory::class)
+        );
+
+        $this->assertSame(Http::STATUS_BAD_REQUEST, $controller->stream('rk1')->getStatus());
+        $thumbResp = $controller->thumbnail('rk1');
+        $this->assertSame(Http::STATUS_OK, $thumbResp->getStatus());
+
+        // probe throws FfmpegProbeException -> 501
+        $probeFile = $this->createMock(File::class);
+        $probeFile->method('fopen')->willReturn(false);
+        $probeFile->method('getInternalPath')->willReturn('/nonexistent.avi');
+        $probeResolver = $this->createMock(SafeNodeResolver::class);
+        $probeResolver->method('resolveFileInRoot')->willReturn(['file' => $probeFile, 'relativePath' => '/nonexistent.avi']);
+        $probeCtrl = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $probeResolver,
+            $catalogService,
+            new MediaStreamService(),
+            new FfmpegService($config, static fn (): array => ['exitCode' => 1, 'stdout' => '', 'stderr' => 'fail']),
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $preview,
+            $l10n,
+            $this->createMock(ICacheFactory::class)
+        );
+        $this->assertSame(Http::STATUS_NOT_IMPLEMENTED, $probeCtrl->probe('rk1')->getStatus());
+
+        // Unauthenticated requests -> 401
+        $anonSession = $this->createMock(IUserSession::class);
+        $anonSession->method('isLoggedIn')->willReturn(false);
+        $anonCtrl = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $resolver,
+            $catalogService,
+            new MediaStreamService(),
+            new FfmpegService($config),
+            $this->createMock(PlaybackSessionService::class),
+            $anonSession,
+            $this->createMock(ISession::class),
+            $preview,
+            $l10n,
+            $this->createMock(ICacheFactory::class)
+        );
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->stream('rk1')->getStatus());
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->probe('rk1')->getStatus());
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->thumbnail('rk1')->getStatus());
     }
 }
