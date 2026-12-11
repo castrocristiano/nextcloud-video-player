@@ -92,6 +92,8 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
         $cmd = $ffmpeg->buildTranscodeCommand('/tmp/video.avi', 35.5);
         $this->assertContains('-ss', $cmd);
         $this->assertContains('35.5', $cmd);
+        $this->assertContains('-avoid_negative_ts', $cmd);
+        $this->assertContains('make_zero', $cmd);
         $this->assertContains('frag_keyframe+empty_moov+default_base_moof', $cmd);
     }
 
@@ -186,6 +188,60 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
             $this->assertSame('MP4_PIPE_BYTES', $out);
         } finally {
             @unlink($fakeFfmpeg);
+        }
+
+        // Disabled transcoding & failed probeLocalFile
+        $disabledConfig = $this->createMock(IConfig::class);
+        $disabledConfig->method('getAppValue')->willReturn('0');
+        $disabledFfmpeg = new FfmpegService($disabledConfig);
+        $this->assertFalse($disabledFfmpeg->isTranscodingEnabled());
+        try {
+            $disabledFfmpeg->probeLocalFile('/tmp/a.avi');
+            $this->fail('Expected FfmpegProbeException');
+        } catch (\OCA\FolderVideoPlayer\Service\FfmpegProbeException $e) {
+            $this->assertStringContainsString('disabled', $e->getMessage());
+        }
+
+        $failRunner = static fn (array $cmd): array => ['exitCode' => 1, 'stdout' => '', 'stderr' => 'err'];
+        $failFfmpeg = new FfmpegService($config, $failRunner);
+        try {
+            $failFfmpeg->probeLocalFile('/tmp/b.avi');
+            $this->fail('Expected FfmpegProbeException');
+        } catch (\OCA\FolderVideoPlayer\Service\FfmpegProbeException $e) {
+            $this->assertStringContainsString('ffprobe', $e->getMessage());
+        }
+
+        // Exercise seekable loopback branch of FfmpegService::transcodeStreamToCallback
+        $fakeLoopFfmpeg = sys_get_temp_dir() . '/ncvp_fake_loop_' . bin2hex(random_bytes(4)) . '.sh';
+        file_put_contents($fakeLoopFfmpeg, "#!/bin/sh\nprintf 'LOOPBACK_MP4'\n");
+        chmod($fakeLoopFfmpeg, 0755);
+        try {
+            $loopConfig = $this->createMock(IConfig::class);
+            $loopConfig->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = '') => match ($k) {
+                'ffmpeg_enabled' => '1',
+                'ffmpeg_path' => $fakeLoopFfmpeg,
+                'ffprobe_path' => $fakeLoopFfmpeg,
+                default => $d,
+            });
+            $loopService = new FfmpegService($loopConfig);
+            $seekIn = fopen('php://memory', 'r+');
+            $this->assertIsResource($seekIn);
+            fwrite($seekIn, 'SEEKABLE_INPUT');
+            rewind($seekIn);
+
+            $loopOut = '';
+            $loopService->transcodeStreamToCallback(
+                $seekIn,
+                0.0,
+                static function (string $c) use (&$loopOut): void {
+                    $loopOut .= $c;
+                },
+                14,
+                'test_loop'
+            );
+            $this->assertSame('LOOPBACK_MP4', $loopOut);
+        } finally {
+            @unlink($fakeLoopFfmpeg);
         }
     }
 }

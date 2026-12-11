@@ -83,4 +83,62 @@ class CatalogControllerTest extends TestCase
         $this->assertSame('text/vtt; charset=utf-8', $subResp->getHeaders()['Content-Type']);
         $this->assertStringStartsWith('WEBVTT', $subResp->render());
     }
+
+    public function testCatalogControllerMapsDomainExceptionsAndSubtitleDelay(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null): mixed => match ($k) {
+            'delay' => '1.5',
+            'path' => '/Film.srt',
+            default => $d,
+        });
+
+        $catalogService = $this->createMock(VideoCatalogService::class);
+        $catalogService->method('listFolder')->willThrowException(new \OCP\Files\NotPermittedException('forbidden'));
+        $catalogService->method('searchVideos')->willThrowException(new \InvalidArgumentException('bad search'));
+
+        $subtitleService = $this->createMock(SubtitleService::class);
+        $subtitleService->method('getWebVttForPath')->willThrowException(new \InvalidArgumentException('bad sub'));
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn([]);
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $controller = new CatalogController(
+            'folder_video_player',
+            $request,
+            $catalogService,
+            $folderService,
+            $this->createMock(SafeNodeResolver::class),
+            $subtitleService,
+            $userSession,
+            $l10n
+        );
+
+        $this->assertSame(Http::STATUS_FORBIDDEN, $controller->listFolder()->getStatus());
+        $this->assertSame(Http::STATUS_BAD_REQUEST, $controller->search()->getStatus());
+        $this->assertSame(Http::STATUS_BAD_REQUEST, $controller->serveSubtitle('rk1')->getStatus());
+
+        $anonSession = $this->createMock(IUserSession::class);
+        $anonSession->method('isLoggedIn')->willReturn(false);
+        $anonController = new CatalogController(
+            'folder_video_player',
+            $request,
+            $catalogService,
+            $folderService,
+            $this->createMock(SafeNodeResolver::class),
+            $subtitleService,
+            $anonSession,
+            $l10n
+        );
+        $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonController->listFolder()->getStatus());
+    }
 }

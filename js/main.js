@@ -328,6 +328,7 @@ function createAppState(initialUserId = "") {
     currentVideo: null,
     activeSessionToken: "",
     triedTranscodeFallback: false,
+    triedResumeFallback: false,
     isTranscodedStream: false,
     transcodeBaseOffset: 0,
     subtitleSyncOffset: 0,
@@ -1289,6 +1290,7 @@ class VideoPlayerController {
     state.subtitleSyncOffset = 0;
     state.totalDuration = 0;
     state.triedTranscodeFallback = false;
+    state.triedResumeFallback = false;
 
     if (dom.subSyncLabel) {
       dom.subSyncLabel.textContent = "0.0s";
@@ -1327,20 +1329,25 @@ class VideoPlayerController {
     if (!savedProgress || savedProgress.completed || savedProgress.currentTime <= 3) {
       return 0;
     }
+    let resumeTime = Number(savedProgress.currentTime) || 0;
+    const savedDur = Number(savedProgress.duration) || 0;
+    if (useTranscodeImmediately && savedDur > 0 && resumeTime >= savedDur - 10) {
+      resumeTime = Math.max(0, savedDur - 10);
+    }
     let initialStartOffset = 0;
     if (useTranscodeImmediately) {
-      initialStartOffset = Math.floor(savedProgress.currentTime);
+      initialStartOffset = Math.floor(resumeTime);
       state.transcodeBaseOffset = initialStartOffset;
     }
     if (dom.currentTimeLabel) {
-      dom.currentTimeLabel.textContent = formatDuration(savedProgress.currentTime);
+      dom.currentTimeLabel.textContent = formatDuration(resumeTime);
     }
     if (dom.seekSlider) {
-      dom.seekSlider.value = String(Math.floor(savedProgress.currentTime));
+      dom.seekSlider.value = String(Math.floor(resumeTime));
     }
     if (dom.resumeBanner && dom.resumeBannerText) {
       dom.resumeBannerText.textContent = t("Resuming playback from {time}.", {
-        time: formatDuration(savedProgress.currentTime),
+        time: formatDuration(resumeTime),
       });
       dom.resumeBanner.classList.remove("hidden");
     }
@@ -1956,6 +1963,24 @@ class VideoPlayerController {
 
   async handleVideoEnded() {
     const { dom, state } = this;
+    const localPlayed = Number(dom.videoElement?.currentTime) || 0;
+    const totalDur = Number(state.totalDuration) || 0;
+    const isPrematureTranscodeEnd =
+      state.isTranscodedStream &&
+      state.transcodeBaseOffset > 0 &&
+      localPlayed < 5 &&
+      (totalDur <= 0 || state.transcodeBaseOffset + localPlayed < totalDur - 3);
+    if (isPrematureTranscodeEnd) {
+      if (!state.triedResumeFallback && state.currentVideo) {
+        state.triedResumeFallback = true;
+        dom.resumeBanner?.classList.add("hidden");
+        await this.switchToTranscodedStream(state.currentVideo, 0);
+        return;
+      }
+      dom.playerErrorBanner?.classList.remove("hidden");
+      return;
+    }
+
     const dur = state.totalDuration || Number(dom.videoElement?.duration) || 0;
     await this.sessionManager.closeCurrentSession({
       currentTime: dur,

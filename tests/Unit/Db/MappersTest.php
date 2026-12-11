@@ -174,5 +174,13 @@ class MappersTest extends TestCase
 
         $emptyMapper = new PlaybackSessionMapper($this->createMockDbWithRows([]));
         $this->assertNull($emptyMapper->findByToken('missing'));
+
+        $this->assertInstanceOf(PlaybackSessionEntity::class, $mapper->findLatestForUser('alice'));
+        $this->assertInstanceOf(PlaybackSessionEntity::class, $mapper->findLatestEndedForUser('alice'));
+        $this->assertSame(2, $mapper->deleteOtherSessionsForUser('alice', 21));
+        $this->assertSame(2, $mapper->deleteEndedForUserExcept('alice', 21));
+        $this->assertSame(2, $mapper->expireStaleSessions(1700000500));
+        $this->assertNull($emptyMapper->findLatestForUser('alice'));
+        $this->assertNull($emptyMapper->findLatestEndedForUser('alice'));
     }
 }

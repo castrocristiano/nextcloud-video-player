@@ -135,4 +135,21 @@ class SafeNodeResolverTest extends TestCase
         $this->expectException(NotFoundException::class);
         $resolver->resolveFileInRoot('alice', 'rk1', 'missing.mp4', $roots);
     }
+
+    public function testSanitizesDotSegmentsAndHiddenFiles(): void
+    {
+        $moviesFolder = $this->createMock(Folder::class);
+        $moviesFolder->method('isReadable')->willReturn(true);
+        $moviesFolder->method('getPath')->willReturn('/alice/files/Movies');
+        $userFolder = $this->createMock(Folder::class);
+        $userFolder->method('nodeExists')->with('Movies')->willReturn(true);
+        $userFolder->method('get')->with('Movies')->willReturn($moviesFolder);
+        $rootFolder = $this->createMock(IRootFolder::class);
+        $rootFolder->method('getUserFolder')->with('alice')->willReturn($userFolder);
+
+        $resolver = new SafeNodeResolver($rootFolder);
+        $roots = [['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']];
+        $this->expectException(NotPermittedException::class);
+        $resolver->resolveNodeInRoot('alice', 'rk1', '/a/.hidden/file.mp4', $roots);
+    }
 }

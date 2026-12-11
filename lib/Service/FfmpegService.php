@@ -236,6 +236,15 @@ class FfmpegService
             $cmd,
             '-i',
             $inputPath,
+        );
+
+        if ($safeStart > 0.0) {
+            $cmd[] = '-avoid_negative_ts';
+            $cmd[] = 'make_zero';
+        }
+
+        array_push(
+            $cmd,
             '-c:v',
             'libx264',
             '-preset',
@@ -263,8 +272,9 @@ class FfmpegService
      *
      * @param resource $inputStream
      * @param callable(string): void $writer
+     * @param null|callable(): (resource|false) $streamReopener
      */
-    public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null): void
+    public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null, ?callable $streamReopener = null): void
     {
         if (
             $fileSize !== null
@@ -280,7 +290,8 @@ class FfmpegService
                     $server,
                     fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds),
                     $writer,
-                    $cacheKeyPrefix
+                    $cacheKeyPrefix,
+                    $streamReopener
                 );
                 return;
             }
