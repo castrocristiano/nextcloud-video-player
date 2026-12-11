@@ -99,4 +99,38 @@ class ApplicationTest extends TestCase
         $this->assertSame('/apps/folder_video_player/img/app.svg', $entry['icon']);
         $this->assertSame('Player de Vídeo', $entry['name']);
     }
+
+    public function testSpanishL10nCatalogParityAndValidPlaceholders(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $ptRaw = file_get_contents($root . '/l10n/pt_BR.json');
+        $esRaw = file_get_contents($root . '/l10n/es.json');
+        $esJs = file_get_contents($root . '/l10n/es.js');
+
+        $this->assertIsString($ptRaw);
+        $this->assertIsString($esRaw);
+        $this->assertIsString($esJs);
+
+        /** @var array{translations: array<string, string|list<string>>, pluralForm: string} $ptData */
+        $ptData = json_decode($ptRaw, true, 512, JSON_THROW_ON_ERROR);
+        /** @var array{translations: array<string, string|list<string>>, pluralForm: string} $esData */
+        $esData = json_decode($esRaw, true, 512, JSON_THROW_ON_ERROR);
+
+        $this->assertSame('nplurals=2; plural=(n != 1);', $esData['pluralForm']);
+        $this->assertSame(array_keys($ptData['translations']), array_keys($esData['translations']));
+
+        foreach ($esData['translations'] as $key => $value) {
+            if (is_array($value)) {
+                $this->assertCount(2, $value);
+                $this->assertNotSame('', trim($value[0]));
+                $this->assertNotSame('', trim($value[1]));
+            } else {
+                $this->assertNotSame('', trim($value));
+                preg_match_all('/\{(\w+)\}/', $key, $expectedVars);
+                preg_match_all('/\{(\w+)\}/', $value, $actualVars);
+                $this->assertSame($expectedVars[1], $actualVars[1], "Placeholder mismatch for key: {$key}");
+            }
+            $this->assertStringContainsString((string) json_encode($key, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $esJs);
+        }
+    }
 }
