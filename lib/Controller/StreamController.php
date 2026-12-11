@@ -195,7 +195,8 @@ class StreamController extends Controller
                 $isComplete = !$this->writeFailed
                     && connection_aborted() === 0
                     && is_file($partMp4)
-                    && ((int) @filesize($partMp4)) > 0;
+                    && ((int) @filesize($partMp4)) > 0
+                    && StreamController::hasMediaFragmentAtom($partMp4);
                 if ($isComplete) {
                     @rename($partMp4, $this->cachedMp4);
                     StreamController::pruneTranscodeCache($this->cacheDir);
@@ -211,6 +212,10 @@ class StreamController extends Controller
         $response = null;
         $cachedSize = is_file($cachedMp4) ? @filesize($cachedMp4) : false;
         if (is_int($cachedSize) && $cachedSize > 0) {
+            if (!self::hasMediaFragmentAtom($cachedMp4)) {
+                @unlink($cachedMp4);
+                return null;
+            }
             @touch($cachedMp4);
             $rangeInfo = $this->mediaStreamService->resolveByteRange(
                 $cachedSize,
@@ -470,6 +475,22 @@ class StreamController extends Controller
         }
 
         return $response;
+    }
+
+    public static function hasMediaFragmentAtom(string $mp4Path): bool
+    {
+        $handle = @fopen($mp4Path, 'rb');
+        $head = false;
+        if (is_resource($handle)) {
+            $head = @fread($handle, 262144);
+            @fclose($handle);
+        }
+        if (!is_string($head) || $head === '') {
+            return false;
+        }
+        return (strlen($head) >= 8 && substr($head, 4, 4) === 'ftyp')
+            ? str_contains($head, 'moof')
+            : true;
     }
 
     public static function pruneTranscodeCache(string $cacheDir, int $maxBytes = 2147483648): void

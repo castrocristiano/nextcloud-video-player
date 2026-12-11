@@ -525,5 +525,21 @@ describe("catalog, picker, and player modules", () => {
 
     player.applySelectedSubtitleTrack(-1);
     expect(dom.subtitleOverlay.classList.contains("hidden")).toBe(true);
+
+    // Premature ended during transcoded resume retries from 0 instead of showing autoplay next
+    state.isTranscodedStream = true;
+    state.transcodeBaseOffset = 400;
+    state.totalDuration = 0;
+    state.triedResumeFallback = false;
+    state.videos = [
+      state.currentVideo,
+      { id: "u1:/Next.avi", rootId: "u1", relativePath: "/Next.avi", name: "Next.avi" },
+    ];
+    state.currentVideoIndex = 0;
+    dom.videoElement.currentTime = 1.5;
+    switchSpy.mockClear();
+    await player.handleVideoEnded();
+    expect(switchSpy).toHaveBeenCalledWith(state.currentVideo, 0);
+    expect(dom.autoplayOverlay.classList.contains("hidden")).toBe(true);
   });
 });
