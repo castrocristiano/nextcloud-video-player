@@ -22,9 +22,10 @@ O workflow `.github/workflows/ci.yml` reproduz o padrão Gitflow + SonarQube do 
    - Validação XML de `appinfo/info.xml`, lint PHP (`php -l`), PHPStan e PHPUnit com cobertura Clover (`build/logs/clover.xml`).
    - Lint JS (ESLint) e testes unitários Vitest com cobertura LCOV (`coverage/lcov.info`).
 2. **`sonarqube`**:
-   - Container `sonarqube:10.5-community` + `sonar-scanner-cli` validando o **Quality Gate**.
+   - Localmente antes do commit (via hook `pre-commit` / `npm run sonar:local` / `scripts/sonar-local.sh`), apontando para o servidor SonarQube configurado no `.env` (sem versionar IPs locais).
+   - No GitHub Actions, executado em pushes para `develop`, `hotfix*` e `main` validando o **Quality Gate**.
 3. **`auto-pr-to-develop` / `auto-pr-to-main`**:
-   - Abertura automática de PRs de `feature/*` e `phase/*` → `develop` → `main` (e `hotfix/*` direto → `main`).
+   - Abertura automática de PRs de `feature/*`, `phase/*` e `fix/*` → `develop` → `main` (e `hotfix/*` direto → `main`).
 4. **`release-on-main`**:
    - Análise SemVer de *breaking changes*, geração do pacote `folder_video_player-v*.tar.gz` e publicação da **GitHub Release**.
 5. **`.github/workflows/deploy-wiki.yml`**:

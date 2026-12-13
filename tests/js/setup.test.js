@@ -102,4 +102,57 @@ describe("i18n module and l10n pt_BR catalog parity", () => {
     expect(n("%n item", "%n items", 1)).toBe("1 item");
     expect(n("%n item", "%n items", 2)).toBe("2 itens");
   });
+
+  it("uses Nextcloud OC.L10N and es catalog when registered", () => {
+    const jsonPath = path.resolve(process.cwd(), "l10n/es.json");
+    const jsPath = path.resolve(process.cwd(), "l10n/es.js");
+    const catalogJson = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+
+    let registeredApp = "";
+    let registeredDict = {};
+    let registeredPlural = "";
+
+    window.OC = {
+      getLocale: () => "es",
+      L10N: {
+        register: (app, dict, plural) => {
+          registeredApp = app;
+          registeredDict = dict;
+          registeredPlural = plural;
+        },
+        translate: (app, text) => registeredDict[text] || text,
+        translatePlural: (app, singular, plural, count) => {
+          const tpl =
+            count === 1
+              ? registeredDict[singular] || singular
+              : registeredDict[plural] || plural;
+          return tpl.replace(/%n/g, String(count));
+        },
+      },
+    };
+
+    const jsCode = fs.readFileSync(jsPath, "utf8");
+    const runner = new Function("OC", jsCode);
+    runner(window.OC);
+
+    expect(registeredApp).toBe("folder_video_player");
+    expect(registeredPlural).toBe(catalogJson.pluralForm);
+    expect(Object.keys(registeredDict)).toEqual(
+      Object.keys(catalogJson.translations)
+    );
+    expect(getLocale()).toBe("es");
+    expect(translate("Library Folders")).toBe("Carpetas de la Biblioteca");
+    expect(
+      translate("Resuming playback from {time}.", { time: "10:00" })
+    ).toBe("Reanudando reproducción desde 10:00.");
+    expect(
+      translatePlural("%n folder selected", "%n folders selected", 0)
+    ).toBe("0 carpetas seleccionadas");
+    expect(
+      translatePlural("%n folder selected", "%n folders selected", 1)
+    ).toBe("1 carpeta seleccionada");
+    expect(
+      translatePlural("%n folder selected", "%n folders selected", 4)
+    ).toBe("4 carpetas seleccionadas");
+  });
 });

@@ -24,13 +24,14 @@ Ao ativar o aplicativo (`occ app:enable folder_video_player`), o Nextcloud cria 
 
 - **Idioma Padrão/Fallback**: Inglês (`en`) em todas as strings fonte PHP (`OCP\IL10N`), templates e módulos JS (`js/modules/i18n.js`).
 - **Português do Brasil (`pt_BR`)**: catálogo completo em `l10n/pt_BR.json` e `l10n/pt_BR.js`, incluindo pluralizações e formatação regional de datas via `Intl.DateTimeFormat`.
+- **Espanhol (`es`)**: catálogo completo em `l10n/es.json` e `l10n/es.js` (`nplurals=2; plural=(n != 1);`) com paridade de chaves validada por testes automatizados.
 - **Extensibilidade**: novos idiomas podem ser adicionados criando `l10n/<locale>.json` e `l10n/<locale>.js` sem alterar regras de negócio.
 
 ---
 
 ## 4. Publicação no Catálogo Oficial (Nextcloud App Store)
 
-1. `appinfo/info.xml` segue estritamente o XSD `https://apps.nextcloud.com/schema/apps/info.xsd` (categoria `multimedia`, Nextcloud 30–32, PHP 8.2+, metadados em `en` e `pt-br`, capturas de tela em `screenshots/`).
+1. `appinfo/info.xml` segue estritamente o XSD `https://apps.nextcloud.com/schema/apps/info.xsd` (categoria `multimedia`, Nextcloud 30–35, PHP 8.2+, metadados em `en`, `pt-br` e `es`, capturas de tela em `screenshots/`).
 2. Configure os Secrets no GitHub Actions:
    - `NC_APP_PRIVATE_KEY`
    - `NC_APP_CERTIFICATE`
