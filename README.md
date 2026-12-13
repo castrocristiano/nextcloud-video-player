@@ -1,6 +1,6 @@
 # nextcloud-video-player (`folder_video_player`)
 
-Aplicativo (plugin) para **Nextcloud 30–32 (PHP 8.2+)** que traz a experiência de biblioteca e player de vídeo do [lan-video-player](https://github.com/castrocristiano/lan-video-player) diretamente para o Nextcloud, reproduzindo vídeos organizados em **pastas selecionadas já configuradas** (modelo híbrido: pastas globais configuradas pelo administrador + pastas pessoais escolhidas pelo usuário), com **persistência relacional em tabelas**, **controle formal de sessão**, **internacionalização multi-idioma (`en` padrão + `pt_BR`)** e pronto para o **catálogo oficial da Nextcloud App Store (`apps.nextcloud.com`)**.
+Aplicativo (plugin) para **Nextcloud 30–35 (PHP 8.2+)** que traz a experiência de biblioteca e player de vídeo do [lan-video-player](https://github.com/castrocristiano/lan-video-player) diretamente para o Nextcloud, reproduzindo vídeos organizados em **pastas selecionadas já configuradas** (modelo híbrido: pastas globais configuradas pelo administrador + pastas pessoais escolhidas pelo usuário), com **persistência relacional em tabelas**, **isolamento estrito por usuário**, **controle formal de sessão**, **internacionalização multi-idioma (`en` padrão, `pt_BR` e `es`)** e publicado no **catálogo oficial da Nextcloud App Store (`apps.nextcloud.com`)**.
 
 > **Documentação completa**: consulte a pasta [wiki/](wiki/Home.md) ou a Wiki do repositório no GitHub.
 > **Especificações (SDD)**: este projeto utiliza **OpenSpec** em [openspec/](openspec/config.yaml).
@@ -19,10 +19,10 @@ Aplicativo (plugin) para **Nextcloud 30–32 (PHP 8.2+)** que traz a experiênci
   - Usa exclusivamente `OCP\Files\IRootFolder`, nunca gravando nem modificando arquivos nas pastas de mídia.
   - 100% offline/auto-hospedado sem CDNs externos (compatível com a `Content-Security-Policy` estrita do Nextcloud).
 - **Streaming HTTP Range (`206 Partial Content`) & Player Estilo YouTube**:
-  - Streaming progressivo com *seek* instantâneo e suporte opcional a transcodificação em memória via `ffmpeg`.
-  - Tela cheia estilo YouTube com auto-ocultamento de controles após 2,5s, velocidade (`0.5x`–`2.0x`), atalhos de teclado/TV (`Espaço`/`K`, `←`/`→`, `F`, `M`, `Esc`), retomada sincronizada entre dispositivos, próximo vídeo automático com contagem regressiva de 5s, legendas locais (`.vtt` e conversão em memória de `.srt`) e seletor de faixa de áudio.
+  - Streaming progressivo com *seek* instantâneo e suporte opcional a transcodificação em memória via `ffmpeg` com proxy HTTP Range loopback (`LoopbackRangeProxy`), cache de blocos e cache LRU de transcodificação isolado por usuário.
+  - Tela cheia estilo YouTube com auto-ocultamento de controles após 2,5s, velocidade (`0.5x`–`2.0x`), atalhos de teclado/TV (`Espaço`/`K`, `←`/`→`, `F`, `M`, `Esc`), retomada sincronizada e isolada por usuário (`ncvp:prefs:<userId>`), próximo vídeo automático com contagem regressiva de 5s, legendas locais (`.vtt` e conversão em memória de `.srt` com escala e sincronia ajustáveis) e seletor de faixa de áudio.
 - **Internacionalização Multi-Idioma (i18n)**:
-  - Baseada em `OCP\IL10N` e `OC.L10N` (`l10n/`), com **Inglês (`en`) como idioma padrão/fallback** e tradução 100% completa em **Português do Brasil (`pt_BR`)**.
+  - Baseada em `OCP\IL10N` e `OC.L10N` (`l10n/`), com **Inglês (`en`) como idioma padrão/fallback** e traduções completas em **Português do Brasil (`pt_BR`)** e **Espanhol (`es`)**.
 
 ---
 
@@ -81,9 +81,10 @@ XDEBUG_MODE=coverage vendor/bin/phpunit --coverage-clover build/logs/clover.xml
 npm run lint
 npm run test:coverage
 
-# 5. Executar SonarQube Quality Gate (usando SONAR_HOST_URL e SONAR_TOKEN do ambiente ou .env)
+# 5. Executar SonarQube Quality Gate local (usando SONAR_TOKEN e REMOTE_HOST/SONAR_LOCAL_URL do .env)
 cp .env.example .env
-./sonar_check.sh
+npm run sonar:local
+# ou: bash scripts/sonar-local.sh
 ```
 
 ---
