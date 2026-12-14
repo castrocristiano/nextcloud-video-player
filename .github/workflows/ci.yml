@@ -294,23 +294,42 @@ jobs:
           MINOR=${MINOR:-1}
           PATCH=${PATCH:-0}
 
+          BUMP_NEEDED=false
           if [ "$IS_MAJOR" = true ]; then
             echo "🚨 Mudança estrutural/Breaking change detectada! Incrementando versão MAJOR."
             NEW_MAJOR=$((MAJOR + 1))
             PROJECT_VERSION="${NEW_MAJOR}.0.0"
             TAG="v${PROJECT_VERSION}"
-            if [ -f appinfo/info.xml ]; then
-              sed -i -E "s|<version>[^<]*</version>|<version>${PROJECT_VERSION}</version>|" appinfo/info.xml
-              git config user.name "github-actions[bot]"
-              git config user.email "github-actions[bot]@users.noreply.github.com"
-              git add appinfo/info.xml
-              git commit -m "chore(release): bump version to $PROJECT_VERSION [skip ci]" || true
-              git push origin main || true
-            fi
+            BUMP_NEEDED=true
           else
             TAG="v${PROJECT_VERSION}"
             if git rev-parse "$TAG" >/dev/null 2>&1; then
-              TAG="v${PROJECT_VERSION}-${{ github.run_number }}"
+              NEW_PATCH=$((PATCH + 1))
+              while git rev-parse "v${MAJOR}.${MINOR}.${NEW_PATCH}" >/dev/null 2>&1; do
+                NEW_PATCH=$((NEW_PATCH + 1))
+              done
+              PROJECT_VERSION="${MAJOR}.${MINOR}.${NEW_PATCH}"
+              TAG="v${PROJECT_VERSION}"
+              BUMP_NEEDED=true
+            fi
+          fi
+
+          if [ "$BUMP_NEEDED" = true ]; then
+            CHANGED_FILES=""
+            if [ -f appinfo/info.xml ]; then
+              sed -i -E "s|<version>[^<]*</version>|<version>${PROJECT_VERSION}</version>|" appinfo/info.xml
+              CHANGED_FILES="appinfo/info.xml"
+            fi
+            if [ -f lib/AppInfo/Application.php ]; then
+              sed -i -E "s|(public const APP_VERSION = ')[^']*(';)|\1${PROJECT_VERSION}\2|" lib/AppInfo/Application.php
+              CHANGED_FILES="${CHANGED_FILES} lib/AppInfo/Application.php"
+            fi
+            if [ -n "$CHANGED_FILES" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "github-actions[bot]@users.noreply.github.com"
+              git add $CHANGED_FILES
+              git commit -m "chore(release): bump version to $PROJECT_VERSION [skip ci]" || true
+              git push origin main || true
             fi
           fi
 
