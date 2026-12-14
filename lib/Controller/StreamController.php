@@ -163,11 +163,8 @@ class StreamController extends Controller
 
             public function callback(IOutput $output): void
             {
-                if (!is_dir($this->cacheDir)) {
-                    @mkdir($this->cacheDir, 0770, true);
-                }
-                $partMp4 = $this->cachedMp4 . '.' . bin2hex(random_bytes(6)) . '.part';
-                $partHandle = @fopen($partMp4, 'wb');
+                @set_time_limit(0);
+                [$partMp4, $partHandle] = $this->openPartCacheFile();
                 $this->writeFailed = false;
 
                 $file = $this->file;
@@ -193,6 +190,18 @@ class StreamController extends Controller
                     @fclose($partHandle);
                 }
                 $this->finalizeCachedPartFile($partMp4);
+            }
+
+            /**
+             * @return array{0: string, 1: resource|false}
+             */
+            private function openPartCacheFile(): array
+            {
+                if (!is_dir($this->cacheDir)) {
+                    @mkdir($this->cacheDir, 0770, true);
+                }
+                $partMp4 = $this->cachedMp4 . '.' . bin2hex(random_bytes(6)) . '.part';
+                return [$partMp4, @fopen($partMp4, 'wb')];
             }
 
             private function finalizeCachedPartFile(string $partMp4): void
