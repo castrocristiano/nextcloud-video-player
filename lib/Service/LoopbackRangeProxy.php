@@ -13,8 +13,8 @@ use OCP\ICacheFactory;
  */
 class LoopbackRangeProxy
 {
-    public const BLOCK_SIZE = 262144; // 256 KB
-    private const MEM_MAX_BLOCKS = 64; // 16 MB in-memory block cache
+    public const BLOCK_SIZE = 65536; // 64 KB (matches SFTP packet size for fast seek probes)
+    private const MEM_MAX_BLOCKS = 256; // 16 MB in-memory block cache
     private const HEAD_CACHE_BYTES = 524288; // 512 KB header
     private const TAIL_CACHE_BYTES = 2097152; // 2 MB tail/index
     private const BLOCK_CACHE_TTL = 3600;
@@ -29,7 +29,7 @@ class LoopbackRangeProxy
      * @param resource $server
      * @param callable(string): list<string> $commandBuilder
      * @param callable(string): void $writer
-     * @param null|callable(): (resource|false) $streamReopener
+     * @param array{cacheKeyPrefix?: ?string, streamReopener?: null|callable(): (resource|false), shouldAbort?: null|callable(): bool} $options
      */
     public function serve(
         $inputStream,
@@ -37,14 +37,16 @@ class LoopbackRangeProxy
         $server,
         callable $commandBuilder,
         callable $writer,
-        ?string $cacheKeyPrefix = null,
-        ?callable $streamReopener = null
-    ): void {
+        array $options = []
+    ): bool {
+        $cacheKeyPrefix = $options['cacheKeyPrefix'] ?? null;
+        $streamReopener = $options['streamReopener'] ?? null;
+        $shouldAbort = $options['shouldAbort'] ?? null;
         $address = @stream_socket_get_name($server, false);
         if (!is_string($address) || $address === '') {
             @fclose($server);
             @fclose($inputStream);
-            return;
+            return false;
         }
 
         $blockCache = $this->initDistributedBlockCache($cacheKeyPrefix);
@@ -65,7 +67,7 @@ class LoopbackRangeProxy
         if (!is_resource($process)) {
             @fclose($server);
             @fclose($inputStream);
-            return;
+            return false;
         }
 
         @fclose($pipes[0]);
@@ -87,8 +89,9 @@ class LoopbackRangeProxy
             'streamReopener' => $streamReopener,
         ];
 
+        $completed = false;
         try {
-            $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer);
+            $completed = $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer, $shouldAbort);
         } finally {
             foreach ($clients as $c) {
                 if (is_resource($c['sock'])) {
@@ -100,13 +103,16 @@ class LoopbackRangeProxy
                     @fclose($pipes[$idx]);
                 }
             }
-            @proc_terminate($process);
-            @proc_close($process);
+            if (!$completed) {
+                @proc_terminate($process);
+            }
+            $exitCode = @proc_close($process);
             @fclose($server);
             if (is_resource($loopContext['inputStream'])) {
                 @fclose($loopContext['inputStream']);
             }
         }
+        return $completed && $exitCode === 0 && connection_aborted() === 0;
     }
 
     /**
@@ -216,22 +222,21 @@ class LoopbackRangeProxy
      * @param array<int, array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool}> $clients
      * @param array<int, string> $memBlocks
      * @param callable(string): void $writer
+     * @param null|callable(): bool $shouldAbort
      */
-    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer): void
+    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer, ?callable $shouldAbort = null): bool
     {
         $server = $ctx['server'];
         $pipes = $ctx['pipes'];
+        $lastAbortCheck = microtime(true);
+        $completed = false;
 
-        while (connection_aborted() === 0) {
-            $read = [$server];
-            foreach ([1, 2] as $idx) {
-                if (isset($pipes[$idx]) && is_resource($pipes[$idx]) && !@feof($pipes[$idx])) {
-                    $read[] = $pipes[$idx];
-                }
-            }
+        while (connection_aborted() === 0 && !$this->shouldAbortLoopback($shouldAbort, $lastAbortCheck)) {
+            $read = $this->collectLoopbackReadHandles($server, $pipes);
             $write = $this->collectClientWriteSockets($clients, $read);
 
-            if ($read === [$server] && $write === [] && (!is_resource($pipes[1]) || @feof($pipes[1]))) {
+            if ($this->isLoopbackStreamDone($read, $write, $server, $pipes)) {
+                $completed = true;
                 break;
             }
 
@@ -245,6 +250,50 @@ class LoopbackRangeProxy
             $this->serviceLoopbackClients($ctx, $clients, $read, $writeParam, $memBlocks);
             $this->drainPipes($pipes, $read, $writer);
         }
+        return $completed;
+    }
+
+    /**
+     * @param resource $server
+     * @param array<int, resource> $pipes
+     * @return list<resource>
+     */
+    private function collectLoopbackReadHandles($server, array $pipes): array
+    {
+        $read = [$server];
+        foreach ([1, 2] as $idx) {
+            if (isset($pipes[$idx]) && is_resource($pipes[$idx]) && !@feof($pipes[$idx])) {
+                $read[] = $pipes[$idx];
+            }
+        }
+        return $read;
+    }
+
+    /**
+     * @param list<resource> $read
+     * @param list<resource> $write
+     * @param resource $server
+     * @param array<int, resource> $pipes
+     */
+    private function isLoopbackStreamDone(array $read, array $write, $server, array $pipes): bool
+    {
+        if ($read !== [$server] || $write !== []) {
+            return false;
+        }
+        return !is_resource($pipes[1]) || @feof($pipes[1]);
+    }
+
+    private function shouldAbortLoopback(?callable $shouldAbort, float &$lastAbortCheck): bool
+    {
+        if ($shouldAbort === null) {
+            return false;
+        }
+        $now = microtime(true);
+        if (($now - $lastAbortCheck) < 0.5) {
+            return false;
+        }
+        $lastAbortCheck = $now;
+        return (bool) $shouldAbort();
     }
 
     /**
