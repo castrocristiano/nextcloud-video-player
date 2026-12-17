@@ -839,10 +839,15 @@ describe("catalog, picker, and player modules", () => {
     Object.defineProperty(dom.videoElement, "ended", { value: false, configurable: true });
     Object.defineProperty(dom.videoElement, "currentTime", { value: 672, writable: true, configurable: true });
 
-    // 1. Stall watchdog triggers recovery after 8000ms
+    // 1. Stall watchdog only triggers recovery after stream has started playing (20000ms)
     vi.useFakeTimers();
+    dom.videoElement.dispatchEvent(new Event("waiting"));
+    await vi.advanceTimersByTimeAsync(21000);
+    expect(recoverSpy).not.toHaveBeenCalled();
+
+    dom.videoElement.dispatchEvent(new Event("playing"));
     dom.videoElement.dispatchEvent(new Event("stalled"));
-    await vi.advanceTimersByTimeAsync(8100);
+    await vi.advanceTimersByTimeAsync(20100);
     expect(recoverSpy).toHaveBeenCalledWith(state.videos[0], 848);
     expect(state.transcodeStallRetries).toBe(1);
     vi.useRealTimers();

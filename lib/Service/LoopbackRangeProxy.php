@@ -13,8 +13,8 @@ use OCP\ICacheFactory;
  */
 class LoopbackRangeProxy
 {
-    public const BLOCK_SIZE = 262144; // 256 KB
-    private const MEM_MAX_BLOCKS = 64; // 16 MB in-memory block cache
+    public const BLOCK_SIZE = 1048576; // 1 MB
+    private const MEM_MAX_BLOCKS = 32; // 32 MB in-memory block cache
     private const HEAD_CACHE_BYTES = 524288; // 512 KB header
     private const TAIL_CACHE_BYTES = 2097152; // 2 MB tail/index
     private const BLOCK_CACHE_TTL = 3600;
