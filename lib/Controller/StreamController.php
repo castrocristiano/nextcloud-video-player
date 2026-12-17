@@ -115,31 +115,48 @@ class StreamController extends Controller
             return $this->errorResponse($this->l10n->t('Unable to open video file stream'), Http::STATUS_INTERNAL_SERVER_ERROR);
         }
 
+        $probeCache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
+        $probeKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
+        $cachedProbe = $probeCache?->get($probeKey);
+        $videoCodec = (is_array($cachedProbe) && is_string($cachedProbe['videoCodec'] ?? null))
+            ? $cachedProbe['videoCodec']
+            : null;
+
         return $this->createTranscodedCallbackResponse(
             $stream,
-            $startSeconds,
-            $fileSize,
-            $cachePrefix,
-            $cacheDir,
-            $cachedMp4,
-            $file
+            $file,
+            [
+                'startSeconds' => $startSeconds,
+                'fileSize' => $fileSize,
+                'cachePrefix' => $cachePrefix,
+                'cacheDir' => $cacheDir,
+                'cachedMp4' => $cachedMp4,
+                'videoCodec' => $videoCodec,
+            ]
         );
     }
 
     /**
      * @param resource $stream
+     * @param array{startSeconds: float, fileSize: int, cachePrefix: string, cacheDir: string, cachedMp4: string, videoCodec: ?string} $options
      */
     private function createTranscodedCallbackResponse(
         $stream,
-        float $startSeconds,
-        int $fileSize,
-        string $cachePrefix,
-        string $cacheDir,
-        string $cachedMp4,
-        \OCP\Files\File $file
+        \OCP\Files\File $file,
+        array $options
     ): Response {
         $ffmpegService = $this->ffmpegService;
-        return new class($stream, $startSeconds, $ffmpegService, $fileSize, $cachePrefix, $cacheDir, $cachedMp4, $file) extends Response implements ICallbackResponse {
+        return new class(
+            $stream,
+            $options['startSeconds'],
+            $ffmpegService,
+            $options['fileSize'],
+            $options['cachePrefix'],
+            $options['cacheDir'],
+            $options['cachedMp4'],
+            $file,
+            $options['videoCodec']
+        ) extends Response implements ICallbackResponse {
             private bool $writeFailed = false;
 
             /**
@@ -153,7 +170,8 @@ class StreamController extends Controller
                 private string $cachePrefix,
                 private string $cacheDir,
                 private string $cachedMp4,
-                private \OCP\Files\File $file
+                private \OCP\Files\File $file,
+                private ?string $videoCodec = null
             ) {
                 $this->setStatus(Http::STATUS_OK);
                 $this->addHeader('Content-Type', 'video/mp4');
@@ -183,7 +201,8 @@ class StreamController extends Controller
                     },
                     $this->fileSize,
                     $this->cachePrefix,
-                    static fn () => $file->fopen('r')
+                    static fn () => $file->fopen('r'),
+                    $this->videoCodec
                 );
 
                 if (is_resource($partHandle)) {

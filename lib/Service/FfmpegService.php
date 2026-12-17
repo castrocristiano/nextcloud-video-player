@@ -214,7 +214,7 @@ class FfmpegService
      *
      * @return list<string>
      */
-    public function buildTranscodeCommand(string $inputPath, float $startSeconds = 0.0): array
+    public function buildTranscodeCommand(string $inputPath, float $startSeconds = 0.0, ?string $videoCodec = null): array
     {
         $safeStart = max(0.0, round($startSeconds, 2));
         $cmd = [
@@ -243,14 +243,14 @@ class FfmpegService
             $cmd[] = 'make_zero';
         }
 
+        if (strtolower((string) $videoCodec) === 'h264') {
+            array_push($cmd, '-c:v', 'copy');
+        } else {
+            array_push($cmd, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p');
+        }
+
         array_push(
             $cmd,
-            '-c:v',
-            'libx264',
-            '-preset',
-            'ultrafast',
-            '-pix_fmt',
-            'yuv420p',
             '-c:a',
             'aac',
             '-b:a',
@@ -274,7 +274,7 @@ class FfmpegService
      * @param callable(string): void $writer
      * @param null|callable(): (resource|false) $streamReopener
      */
-    public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null, ?callable $streamReopener = null): void
+    public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null, ?callable $streamReopener = null, ?string $videoCodec = null): void
     {
         if (
             $fileSize !== null
@@ -288,7 +288,7 @@ class FfmpegService
                     $inputStream,
                     $fileSize,
                     $server,
-                    fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds),
+                    fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds, $videoCodec),
                     $writer,
                     $cacheKeyPrefix,
                     $streamReopener
@@ -297,7 +297,7 @@ class FfmpegService
             }
         }
 
-        $cmd = $this->buildTranscodeCommand('pipe:0', $startSeconds);
+        $cmd = $this->buildTranscodeCommand('pipe:0', $startSeconds, $videoCodec);
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['pipe', 'w'],
