@@ -243,6 +243,16 @@ class FfmpegService
             $cmd[] = 'make_zero';
         }
 
+        array_push(
+            $cmd,
+            '-map',
+            '0:v:0',
+            '-map',
+            '0:a:0?',
+            '-sn',
+            '-dn'
+        );
+
         if (strtolower((string) $videoCodec) === 'h264') {
             array_push($cmd, '-c:v', 'copy');
         } else {
