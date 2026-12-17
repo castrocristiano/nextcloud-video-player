@@ -10,6 +10,7 @@ use OCA\FolderVideoPlayer\Db\PlaybackSessionEntity;
 use OCA\FolderVideoPlayer\Db\PlaybackSessionMapper;
 use OCP\Files\NotFoundException;
 use OCP\Files\NotPermittedException;
+use OCP\ICacheFactory;
 use OCP\IConfig;
 
 class PlaybackSessionService
@@ -22,7 +23,8 @@ class PlaybackSessionService
         private FolderConfigService $folderConfigService,
         private SafeNodeResolver $safeNodeResolver,
         private ProgressService $progressService,
-        private IConfig $config
+        private IConfig $config,
+        private ?ICacheFactory $cacheFactory = null
     ) {
     }
 
@@ -193,12 +195,65 @@ class PlaybackSessionService
             $entity->setEndedAt($now);
             $this->sessionMapper->update($entity);
         }
+        $this->markSessionAborted($trimmed);
 
         return [
             'sessionToken' => $entity->getSessionToken(),
             'status' => $entity->getStatus(),
             'endedAt' => $entity->getEndedAt() ?? $now,
         ];
+    }
+
+    public function markSessionAborted(string $sessionToken): void
+    {
+        if ($this->cacheFactory === null || $sessionToken === '') {
+            return;
+        }
+        try {
+            $this->cacheFactory->createDistributed('ncvp_session_abort')->set('abort_' . $sessionToken, '1', 120);
+        } catch (\Throwable) {
+            // Ignore cache errors
+        }
+    }
+
+    public function isSessionAborted(string $sessionToken): bool
+    {
+        if ($this->cacheFactory === null || $sessionToken === '') {
+            return false;
+        }
+        try {
+            return $this->cacheFactory->createDistributed('ncvp_session_abort')->get('abort_' . $sessionToken) === '1';
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    public function registerActiveStream(string $sessionToken, string $requestId): void
+    {
+        if ($this->cacheFactory === null || $sessionToken === '' || $requestId === '') {
+            return;
+        }
+        try {
+            $cache = $this->cacheFactory->createDistributed('ncvp_session_abort');
+            $cache->remove('abort_' . $sessionToken);
+            $cache->set('stream_' . $sessionToken, $requestId, 3600);
+        } catch (\Throwable) {
+            // Ignore cache errors
+        }
+    }
+
+    public function shouldAbortStream(string $sessionToken, string $requestId): bool
+    {
+        $abort = $this->isSessionAborted($sessionToken);
+        if (!$abort && $this->cacheFactory !== null && $sessionToken !== '' && $requestId !== '') {
+            try {
+                $activeId = $this->cacheFactory->createDistributed('ncvp_session_abort')->get('stream_' . $sessionToken);
+                $abort = is_string($activeId) && $activeId !== '' && $activeId !== $requestId;
+            } catch (\Throwable) {
+                $abort = false;
+            }
+        }
+        return $abort;
     }
 
     /**

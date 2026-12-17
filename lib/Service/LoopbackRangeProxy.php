@@ -29,7 +29,7 @@ class LoopbackRangeProxy
      * @param resource $server
      * @param callable(string): list<string> $commandBuilder
      * @param callable(string): void $writer
-     * @param null|callable(): (resource|false) $streamReopener
+     * @param array{cacheKeyPrefix?: ?string, streamReopener?: null|callable(): (resource|false), shouldAbort?: null|callable(): bool} $options
      */
     public function serve(
         $inputStream,
@@ -37,9 +37,11 @@ class LoopbackRangeProxy
         $server,
         callable $commandBuilder,
         callable $writer,
-        ?string $cacheKeyPrefix = null,
-        ?callable $streamReopener = null
+        array $options = []
     ): bool {
+        $cacheKeyPrefix = $options['cacheKeyPrefix'] ?? null;
+        $streamReopener = $options['streamReopener'] ?? null;
+        $shouldAbort = $options['shouldAbort'] ?? null;
         $address = @stream_socket_get_name($server, false);
         if (!is_string($address) || $address === '') {
             @fclose($server);
@@ -89,7 +91,7 @@ class LoopbackRangeProxy
 
         $completed = false;
         try {
-            $completed = $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer);
+            $completed = $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer, $shouldAbort);
         } finally {
             foreach ($clients as $c) {
                 if (is_resource($c['sock'])) {
@@ -220,36 +222,78 @@ class LoopbackRangeProxy
      * @param array<int, array{sock: resource, req: string, buf: string, pos: int, rem: int, ready: bool}> $clients
      * @param array<int, string> $memBlocks
      * @param callable(string): void $writer
+     * @param null|callable(): bool $shouldAbort
      */
-    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer): bool
+    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer, ?callable $shouldAbort = null): bool
     {
         $server = $ctx['server'];
         $pipes = $ctx['pipes'];
+        $lastAbortCheck = microtime(true);
+        $completed = false;
 
-        while (connection_aborted() === 0) {
-            $read = [$server];
-            foreach ([1, 2] as $idx) {
-                if (isset($pipes[$idx]) && is_resource($pipes[$idx]) && !@feof($pipes[$idx])) {
-                    $read[] = $pipes[$idx];
-                }
-            }
+        while (connection_aborted() === 0 && !$this->shouldAbortLoopback($shouldAbort, $lastAbortCheck)) {
+            $read = $this->collectLoopbackReadHandles($server, $pipes);
             $write = $this->collectClientWriteSockets($clients, $read);
 
-            if ($read === [$server] && $write === [] && (!is_resource($pipes[1]) || @feof($pipes[1]))) {
-                return true;
+            if ($this->isLoopbackStreamDone($read, $write, $server, $pipes)) {
+                $completed = true;
+                break;
             }
 
             $writeParam = $write !== [] ? $write : null;
             $except = null;
             if (@stream_select($read, $writeParam, $except, 0, 50000) === false) {
-                return false;
+                break;
             }
 
             $this->acceptLoopbackClient($server, $read, $clients);
             $this->serviceLoopbackClients($ctx, $clients, $read, $writeParam, $memBlocks);
             $this->drainPipes($pipes, $read, $writer);
         }
-        return false;
+        return $completed;
+    }
+
+    /**
+     * @param resource $server
+     * @param array<int, resource> $pipes
+     * @return list<resource>
+     */
+    private function collectLoopbackReadHandles($server, array $pipes): array
+    {
+        $read = [$server];
+        foreach ([1, 2] as $idx) {
+            if (isset($pipes[$idx]) && is_resource($pipes[$idx]) && !@feof($pipes[$idx])) {
+                $read[] = $pipes[$idx];
+            }
+        }
+        return $read;
+    }
+
+    /**
+     * @param list<resource> $read
+     * @param list<resource> $write
+     * @param resource $server
+     * @param array<int, resource> $pipes
+     */
+    private function isLoopbackStreamDone(array $read, array $write, $server, array $pipes): bool
+    {
+        if ($read !== [$server] || $write !== []) {
+            return false;
+        }
+        return !is_resource($pipes[1]) || @feof($pipes[1]);
+    }
+
+    private function shouldAbortLoopback(?callable $shouldAbort, float &$lastAbortCheck): bool
+    {
+        if ($shouldAbort === null) {
+            return false;
+        }
+        $now = microtime(true);
+        if (($now - $lastAbortCheck) < 0.5) {
+            return false;
+        }
+        $lastAbortCheck = $now;
+        return (bool) $shouldAbort();
     }
 
     /**

@@ -283,9 +283,12 @@ class FfmpegService
      * @param resource $inputStream
      * @param callable(string): void $writer
      * @param null|callable(): (resource|false) $streamReopener
+     * @param array{videoCodec?: ?string, shouldAbort?: null|callable(): bool} $options
      */
-    public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null, ?callable $streamReopener = null, ?string $videoCodec = null): bool
+    public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null, ?callable $streamReopener = null, array $options = []): bool
     {
+        $videoCodec = $options['videoCodec'] ?? null;
+        $shouldAbort = $options['shouldAbort'] ?? null;
         if (
             $fileSize !== null
             && $fileSize > 0
@@ -300,8 +303,11 @@ class FfmpegService
                     $server,
                     fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds, $videoCodec),
                     $writer,
-                    $cacheKeyPrefix,
-                    $streamReopener
+                    [
+                        'cacheKeyPrefix' => $cacheKeyPrefix,
+                        'streamReopener' => $streamReopener,
+                        'shouldAbort' => $shouldAbort,
+                    ]
                 );
             }
         }
