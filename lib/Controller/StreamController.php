@@ -114,6 +114,13 @@ class StreamController extends Controller
         $probeCache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
         $probeKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
         $cachedProbe = $probeCache?->get($probeKey);
+        if ($probeCache !== null && is_array($cachedProbe) && !array_key_exists('videoCodec', $cachedProbe)) {
+            $probed = $this->probeFromStreamHeader($file);
+            if ($probed !== null) {
+                $cachedProbe = $probed;
+                $probeCache->set($probeKey, $probed, 86400);
+            }
+        }
         $videoCodec = (is_array($cachedProbe) && is_string($cachedProbe['videoCodec'] ?? null))
             ? $cachedProbe['videoCodec']
             : null;
@@ -348,7 +355,7 @@ class StreamController extends Controller
         $cache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
         $cacheKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $file->getSize(), $file->getMTime());
         $cached = $cache?->get($cacheKey);
-        if (is_array($cached) && isset($cached['duration'])) {
+        if (is_array($cached) && isset($cached['duration']) && array_key_exists('videoCodec', $cached)) {
             return $cached;
         }
 
