@@ -287,6 +287,7 @@ function computeProgressEntry(videoId, currentTime, duration, forceCompleted = f
 const LEGACY_PREFS_CACHE_KEY = "ncvp:prefs";
 const PREFS_CACHE_PREFIX = "ncvp:prefs:";
 const PROGRESS_CACHE_PREFIX = "ncvp:progress:";
+const VALID_SUBTITLE_BACKGROUNDS = new Set(["dark", "black", "navy", "none"]);
 
 function getPrefsCacheKey(userId = "") {
   const cleanUser = String(userId || "").trim();
@@ -304,6 +305,7 @@ function getDefaultPreferences() {
     lastRootId: null,
     lastFolderPath: null,
     subtitleScale: 1.0,
+    subtitleBackground: "dark",
   };
 }
 
@@ -360,6 +362,11 @@ function loadCachedPreferences(userId = "") {
       Number.isFinite(parsedScale) && parsedScale > 0
         ? Math.round(Math.min(2.0, Math.max(0.75, parsedScale)) * 100) / 100
         : 1.0;
+    const subtitleBackground = VALID_SUBTITLE_BACKGROUNDS.has(
+      parsed.subtitleBackground
+    )
+      ? parsed.subtitleBackground
+      : "dark";
 
     return {
       playbackRate: Number(parsed.playbackRate) || 1.0,
@@ -375,6 +382,7 @@ function loadCachedPreferences(userId = "") {
       lastRootId: parsed.lastRootId || null,
       lastFolderPath: parsed.lastFolderPath || null,
       subtitleScale,
+      subtitleBackground,
     };
   } catch {
     return defaults;
@@ -1005,6 +1013,12 @@ const AUTOPLAY_COUNTDOWN_SECONDS = 5;
 const MIN_SUBTITLE_SCALE = 0.75;
 const MAX_SUBTITLE_SCALE = 2.0;
 const SUBTITLE_SCALE_STEP = 0.25;
+const SUBTITLE_BACKGROUNDS = {
+  dark: "rgba(0, 0, 0, 0.78)",
+  black: "rgba(0, 0, 0, 0.95)",
+  navy: "rgba(15, 23, 42, 0.85)",
+  none: "transparent",
+};
 const TRANSCODE_SEEK_DEBOUNCE_MS = 300;
 const TRANSCODE_EXTENSIONS = new Set([
   "avi",
@@ -1028,6 +1042,70 @@ function requiresImmediateTranscode(filename) {
   return TRANSCODE_EXTENSIONS.has(ext);
 }
 
+function parseSubtitleTimestamp(rawTs) {
+  const clean = String(rawTs || "")
+    .trim()
+    .replace(",", ".");
+  const parts = clean.split(":");
+  if (parts.length === 2) {
+    return (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+  }
+  if (parts.length === 3) {
+    return (
+      (Number(parts[0]) || 0) * 3600 +
+      (Number(parts[1]) || 0) * 60 +
+      (Number(parts[2]) || 0)
+    );
+  }
+  return Number.NaN;
+}
+
+function decodeSubtitleBuffer(buffer) {
+  if (typeof TextDecoder === "undefined") {
+    return "";
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    return new TextDecoder("windows-1252").decode(buffer);
+  }
+}
+
+function parseSrtOrVttCues(rawText) {
+  const normalized = String(rawText || "")
+    .replace(/^\uFEFF/, "")
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n");
+  const blocks = normalized.split(/\n{2,}/);
+  const cues = [];
+  for (const block of blocks) {
+    const lines = block
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter((l) => l.trim() !== "");
+    if (lines.length === 0 || lines[0].startsWith("WEBVTT")) {
+      continue;
+    }
+    const timeIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timeIdx < 0) {
+      continue;
+    }
+    const [startRaw, endAndSettings] = lines[timeIdx].split("-->");
+    const endRaw = String(endAndSettings || "").trim().split(/\s+/)[0];
+    const startTime = parseSubtitleTimestamp(startRaw);
+    const endTime = parseSubtitleTimestamp(endRaw);
+    const text = lines
+      .slice(timeIdx + 1)
+      .join("\n")
+      .replace(/<[^<>]+>/g, "")
+      .trim();
+    if (Number.isFinite(startTime) && Number.isFinite(endTime) && text) {
+      cues.push({ startTime, endTime, text });
+    }
+  }
+  return cues;
+}
+
 class VideoPlayerController {
   constructor(dom, state, sessionManager, { onCatalogRefresh = null } = {}) {
     this.dom = dom;
@@ -1038,6 +1116,7 @@ class VideoPlayerController {
     this.autoplayTimer = null;
     this.seekDebounceTimer = null;
     this.pendingSeekTarget = null;
+    this.localSubtitle = null;
     this.autoplayRemaining = AUTOPLAY_COUNTDOWN_SECONDS;
   }
 
@@ -1075,6 +1154,19 @@ class VideoPlayerController {
     const current = Number(this.state.prefs?.subtitleScale) || 1.0;
     const next = this.applySubtitleScale(current + delta);
     savePreferencesToServer(this.state, { subtitleScale: next });
+  }
+
+  applySubtitleBackground(bgKey) {
+    const key = Object.hasOwn(SUBTITLE_BACKGROUNDS, bgKey) ? bgKey : "dark";
+    const bgValue = SUBTITLE_BACKGROUNDS[key];
+    if (this.dom.subtitleOverlay) {
+      this.dom.subtitleOverlay.style.setProperty("--ncvp-subtitle-bg", bgValue);
+      this.dom.subtitleOverlay.dataset.subtitleBg = key;
+    }
+    if (this.dom.subtitleBgSelect) {
+      this.dom.subtitleBgSelect.value = key;
+    }
+    return key;
   }
 
   bindEvents() {
@@ -1125,12 +1217,35 @@ class VideoPlayerController {
     });
 
     dom.subtitleSelect?.addEventListener("change", () => {
+      if (dom.subtitleSelect.value === "local") {
+        this.applySelectedSubtitleTrack(-1);
+        this.renderLocalSubtitleAtTime();
+        return;
+      }
       const idx = Number(dom.subtitleSelect.value);
       this.applySelectedSubtitleTrack(idx);
       const subs = state.currentVideo?.subtitles || [];
       savePreferencesToServer(state, {
         preferredSubtitle: idx >= 0 && subs[idx] ? subs[idx].lang || "default" : "off",
       });
+    });
+
+    dom.subtitleFileBtn?.addEventListener("click", () => {
+      dom.subtitleFileInput?.click();
+    });
+
+    dom.subtitleFileInput?.addEventListener("change", async () => {
+      const file = dom.subtitleFileInput?.files?.[0];
+      if (!file) {
+        return;
+      }
+      await this.loadLocalSubtitleFile(file);
+      dom.subtitleFileInput.value = "";
+    });
+
+    dom.subtitleBgSelect?.addEventListener("change", () => {
+      const nextBg = this.applySubtitleBackground(dom.subtitleBgSelect.value);
+      savePreferencesToServer(state, { subtitleBackground: nextBg });
     });
 
     dom.subSyncMinusBtn?.addEventListener("click", () => {
@@ -1150,6 +1265,7 @@ class VideoPlayerController {
     });
 
     this.applySubtitleScale(state.prefs?.subtitleScale ?? 1.0);
+    this.applySubtitleBackground(state.prefs?.subtitleBackground ?? "dark");
 
     dom.audioTrackSelect?.addEventListener("change", () => {
       this.applySelectedAudioTrack(Number(dom.audioTrackSelect.value));
@@ -1186,6 +1302,9 @@ class VideoPlayerController {
         (!state.isTranscodedStream || state.totalDuration <= 0)
       ) {
         this.applyTotalDuration(dur);
+      }
+      if (this.fallbackToTranscodeIfAudioOnly()) {
+        return;
       }
       if (dom.subtitleSelect) {
         this.applySelectedSubtitleTrack(Number(dom.subtitleSelect.value));
@@ -1225,6 +1344,9 @@ class VideoPlayerController {
           state.totalDuration,
           false
         );
+      }
+      if (dom.subtitleSelect?.value === "local") {
+        this.renderLocalSubtitleAtTime(cur);
       }
     });
 
@@ -1291,6 +1413,7 @@ class VideoPlayerController {
     state.totalDuration = 0;
     state.triedTranscodeFallback = false;
     state.triedResumeFallback = false;
+    this.localSubtitle = null;
 
     if (dom.subSyncLabel) {
       dom.subSyncLabel.textContent = "0.0s";
@@ -1580,14 +1703,94 @@ class VideoPlayerController {
     }
   }
 
-  populateSubtitleTracks(video, offsetSeconds = 0) {
+  async loadLocalSubtitleFile(file) {
+    const buffer =
+      typeof file.arrayBuffer === "function"
+        ? await file.arrayBuffer()
+        : new TextEncoder().encode(await file.text()).buffer;
+    const rawText = decodeSubtitleBuffer(buffer);
+    const cues = parseSrtOrVttCues(rawText);
+    const label = `${file.name} (${t("Local")})`;
+    this.localSubtitle = { label, cues };
+    this.populateSubtitleTracks(
+      this.state.currentVideo || { rootId: "", subtitles: [] },
+      this.state.isTranscodedStream ? this.state.transcodeBaseOffset : 0,
+      true
+    );
+    this.renderLocalSubtitleAtTime();
+  }
+
+  renderLocalSubtitleAtTime(absSeconds = null) {
+    if (!this.localSubtitle || this.dom.subtitleSelect?.value !== "local") {
+      return;
+    }
+    const baseCur =
+      absSeconds !== null
+        ? absSeconds
+        : (Number(this.dom.videoElement?.currentTime) || 0) +
+          (this.state.transcodeBaseOffset || 0);
+    const adjustedTime = baseCur - (Number(this.state.subtitleSyncOffset) || 0);
+    const activeLines = this.localSubtitle.cues
+      .filter((c) => adjustedTime >= c.startTime && adjustedTime <= c.endTime)
+      .map((c) => c.text);
+    this.renderSubtitleOverlayText(activeLines.join("\n"));
+  }
+
+  fallbackToTranscodeIfAudioOnly() {
+    const { dom, state } = this;
+    const video = dom.videoElement;
+    if (
+      !video ||
+      !state.capabilities?.ffmpegEnabled ||
+      state.isTranscodedStream ||
+      state.triedTranscodeFallback ||
+      !state.currentVideo
+    ) {
+      return false;
+    }
+    const dur = Number(video.duration);
+    const width = Number(video.videoWidth) || 0;
+    const height = Number(video.videoHeight) || 0;
+    if (!Number.isFinite(dur) || dur <= 0 || width > 0 || height > 0) {
+      return false;
+    }
+    state.triedTranscodeFallback = true;
+    const resumeAt = Math.max(0, Math.floor(Number(video.currentTime) || 0));
+    this.switchToTranscodedStream(state.currentVideo, resumeAt);
+    return true;
+  }
+
+  resolveAutoSelectSubtitleIndex(subs, previousRawValue, previousSelection, selectLocal) {
+    if (selectLocal || previousRawValue === "local") {
+      return -1;
+    }
+    if (
+      previousSelection !== null &&
+      Number.isFinite(previousSelection) &&
+      previousSelection >= -1 &&
+      previousSelection < subs.length
+    ) {
+      return previousSelection;
+    }
+    if (subs.length === 0 || this.state.prefs?.preferredSubtitle === "off") {
+      return -1;
+    }
+    const pref = this.state.prefs?.preferredSubtitle;
+    const matched = pref
+      ? subs.findIndex((s) => s.lang === pref || s.label === pref)
+      : -1;
+    return matched >= 0 ? matched : subs.findIndex((s) => s.exactMatch !== false);
+  }
+
+  populateSubtitleTracks(video, offsetSeconds = 0, selectLocal = false) {
     const { dom } = this;
     if (!dom.videoElement || !dom.subtitleSelect) {
       return;
     }
+    const previousRawValue = dom.subtitleSelect.value;
     const previousSelection =
-      dom.subtitleSelect.options.length > 1
-        ? Number(dom.subtitleSelect.value)
+      dom.subtitleSelect.options.length > 1 && previousRawValue !== "local"
+        ? Number(previousRawValue)
         : null;
     dom.videoElement.querySelectorAll("track").forEach((tr) => tr.remove());
     dom.subtitleSelect.innerHTML = "";
@@ -1597,22 +1800,13 @@ class VideoPlayerController {
     offOpt.textContent = t("Disabled");
     dom.subtitleSelect.appendChild(offOpt);
 
-    const subs = video.subtitles || [];
-    let autoSelectIdx = -1;
-    if (
-      previousSelection !== null &&
-      Number.isFinite(previousSelection) &&
-      previousSelection >= -1 &&
-      previousSelection < subs.length
-    ) {
-      autoSelectIdx = previousSelection;
-    } else if (subs.length > 0 && this.state.prefs?.preferredSubtitle !== "off") {
-      const pref = this.state.prefs?.preferredSubtitle;
-      const matched = pref
-        ? subs.findIndex((s) => s.lang === pref || s.label === pref)
-        : -1;
-      autoSelectIdx = Math.max(matched, 0);
-    }
+    const subs = video?.subtitles || [];
+    const autoSelectIdx = this.resolveAutoSelectSubtitleIndex(
+      subs,
+      previousRawValue,
+      previousSelection,
+      selectLocal
+    );
 
     const safeOffset = Math.max(0, Math.floor(Number(offsetSeconds) || 0));
     const syncDelay = Number(this.state.subtitleSyncOffset) || 0;
@@ -1643,6 +1837,20 @@ class VideoPlayerController {
       }
       dom.subtitleSelect.appendChild(opt);
     });
+
+    if (this.localSubtitle) {
+      const localOpt = document.createElement("option");
+      localOpt.value = "local";
+      localOpt.textContent = this.localSubtitle.label;
+      dom.subtitleSelect.appendChild(localOpt);
+    }
+
+    if (this.localSubtitle && (selectLocal || previousRawValue === "local")) {
+      dom.subtitleSelect.value = "local";
+      this.applySelectedSubtitleTrack(-1);
+      this.renderLocalSubtitleAtTime();
+      return;
+    }
 
     if (autoSelectIdx >= 0) {
       dom.subtitleSelect.value = String(autoSelectIdx);
@@ -2171,6 +2379,9 @@ function collectDom() {
     autoplayCancelBtn: document.getElementById("autoplayCancelBtn"),
     speedSelect: document.getElementById("speedSelect"),
     subtitleSelect: document.getElementById("subtitleSelect"),
+    subtitleFileBtn: document.getElementById("subtitleFileBtn"),
+    subtitleFileInput: document.getElementById("subtitleFileInput"),
+    subtitleBgSelect: document.getElementById("subtitleBgSelect"),
     subSyncMinusBtn: document.getElementById("subSyncMinusBtn"),
     subSyncLabel: document.getElementById("subSyncLabel"),
     subSyncPlusBtn: document.getElementById("subSyncPlusBtn"),
