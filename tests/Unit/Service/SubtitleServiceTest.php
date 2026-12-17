@@ -6,6 +6,7 @@ namespace OCA\FolderVideoPlayer\Tests\Unit\Service;
 
 use OCA\FolderVideoPlayer\Service\SubtitleService;
 use OCP\Files\File;
+use OCP\Files\Folder;
 use PHPUnit\Framework\TestCase;
 
 class SubtitleServiceTest extends TestCase
@@ -30,19 +31,42 @@ class SubtitleServiceTest extends TestCase
         $otherSub->method('isReadable')->willReturn(true);
         $otherSub->method('getName')->willReturn('Episode02.pt-BR.srt');
 
+        $subsFolderSub = $this->createMock(File::class);
+        $subsFolderSub->method('isReadable')->willReturn(true);
+        $subsFolderSub->method('getName')->willReturn('Portugues.srt');
+
+        $subsFolder = $this->createMock(Folder::class);
+        $subsFolder->method('isReadable')->willReturn(true);
+        $subsFolder->method('getName')->willReturn('Subs');
+        $subsFolder->method('getDirectoryListing')->willReturn([$subsFolderSub]);
+
+        $extrasFolder = $this->createMock(Folder::class);
+        $extrasFolder->method('isReadable')->willReturn(true);
+        $extrasFolder->method('getName')->willReturn('Extras');
+        $extrasFolder->expects($this->never())->method('getDirectoryListing');
+
         $service = new SubtitleService();
         $found = $service->discoverSubtitlesForVideo('Episode01.mp4', 'Season 1', [
             $videoFile,
             $srtPt,
             $vttEn,
             $otherSub,
+            $subsFolder,
+            $extrasFolder,
         ]);
 
-        $this->assertCount(2, $found);
+        $this->assertCount(4, $found);
+        $this->assertTrue($found[0]['exactMatch']);
         $this->assertSame('en', $found[0]['lang']);
         $this->assertSame('/Season 1/Episode01.en.vtt', $found[0]['relativePath']);
+        $this->assertTrue($found[1]['exactMatch']);
         $this->assertSame('pt-BR', $found[1]['lang']);
         $this->assertSame('/Season 1/Episode01.pt-BR.srt', $found[1]['relativePath']);
+        $this->assertFalse($found[2]['exactMatch']);
+        $this->assertSame('/Season 1/Episode02.pt-BR.srt', $found[2]['relativePath']);
+        $this->assertFalse($found[3]['exactMatch']);
+        $this->assertSame('/Season 1/Subs/Portugues.srt', $found[3]['relativePath']);
+        $this->assertSame('Subs/Portugues (.srt)', $found[3]['label']);
 
         $converted = $service->readAsWebVtt($srtPt);
         $this->assertStringStartsWith("WEBVTT\n\n", $converted);

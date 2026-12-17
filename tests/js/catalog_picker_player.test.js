@@ -12,7 +12,11 @@ import {
   renderActiveRootsInModal,
   updatePickerSelectionCount,
 } from "../../js/modules/picker.js";
-import { VideoPlayerController } from "../../js/modules/player.js";
+import {
+  VideoPlayerController,
+  decodeSubtitleBuffer,
+  parseSrtOrVttCues,
+} from "../../js/modules/player.js";
 import { PlaybackSessionManager } from "../../js/modules/session.js";
 import { createAppState } from "../../js/modules/state.js";
 
@@ -66,9 +70,17 @@ function setupDomFixture() {
         <button id="fullscreenBtn"></button>
         <select id="speedSelect"><option value="1">1.0x</option><option value="1.5">1.5x</option></select>
         <select id="subtitleSelect"></select>
+        <button id="subtitleFileBtn"></button>
+        <input type="file" id="subtitleFileInput" accept=".srt,.vtt" class="hidden" />
         <button id="subSizeMinusBtn"></button>
         <span id="subSizeLabel">100%</span>
         <button id="subSizePlusBtn"></button>
+        <select id="subtitleBgSelect">
+          <option value="dark">dark</option>
+          <option value="black">black</option>
+          <option value="navy">navy</option>
+          <option value="none">none</option>
+        </select>
         <select id="audioTrackSelect"></select>
         <input type="checkbox" id="autoplayNextCheckbox" checked />
       </dialog>
@@ -129,6 +141,9 @@ function setupDomFixture() {
     fullscreenBtn: document.getElementById("fullscreenBtn"),
     speedSelect: document.getElementById("speedSelect"),
     subtitleSelect: document.getElementById("subtitleSelect"),
+    subtitleFileBtn: document.getElementById("subtitleFileBtn"),
+    subtitleFileInput: document.getElementById("subtitleFileInput"),
+    subtitleBgSelect: document.getElementById("subtitleBgSelect"),
     subSizeMinusBtn: document.getElementById("subSizeMinusBtn"),
     subSizeLabel: document.getElementById("subSizeLabel"),
     subSizePlusBtn: document.getElementById("subSizePlusBtn"),
@@ -703,6 +718,101 @@ describe("catalog, picker, and player modules", () => {
     player.pendingSeekTarget = 60;
     player.seekRelative(-5);
     expect(dom.currentTimeLabel.textContent).toBe("00:55");
+  });
+
+  it("parses local SRT/VTT subtitles, avoids auto-selecting non-exact matches, and changes subtitle background", async () => {
+    const cues = parseSrtOrVttCues(
+      "\uFEFF1\r\n00:00:01,500 --> 00:00:04,000\r\n<i>Olá</i>\r\nSegunda linha\r\n\r\n2\r\n01:02:03,000 --> 01:02:05,250\r\nFinal"
+    );
+    expect(cues).toHaveLength(2);
+    expect(cues[0]).toEqual({
+      startTime: 1.5,
+      endTime: 4,
+      text: "Olá\nSegunda linha",
+    });
+    expect(cues[1].startTime).toBe(3723);
+
+    const latin1Bytes = new Uint8Array([0x4f, 0x6c, 0xe1]); // "Olá" in windows-1252
+    expect(decodeSubtitleBuffer(latin1Bytes.buffer)).toBe("Olá");
+
+    const dom = setupDomFixture();
+    const state = createAppState("alice");
+    const sessionManager = new PlaybackSessionManager(state);
+    const player = new VideoPlayerController(dom, state, sessionManager);
+    player.bindEvents();
+
+    // Non-exact subtitle should appear in selector without auto-selecting
+    state.currentVideo = {
+      id: "v1",
+      rootId: "r1",
+      relativePath: "/Ep01.mp4",
+      subtitles: [
+        {
+          filename: "OtherName.srt",
+          relativePath: "/OtherName.srt",
+          format: "srt",
+          lang: "custom",
+          label: "OtherName (.srt)",
+          exactMatch: false,
+        },
+      ],
+    };
+    player.populateSubtitleTracks(state.currentVideo, 0);
+    expect(dom.subtitleSelect.options).toHaveLength(2);
+    expect(dom.subtitleSelect.value).toBe("-1");
+
+    // Load local .srt file in memory and render active cue
+    const localFile = {
+      name: "MinhaLegenda.srt",
+      arrayBuffer: async () =>
+        new TextEncoder().encode("1\n00:00:10,000 --> 00:00:15,000\nLegenda local!\n").buffer,
+    };
+    await player.loadLocalSubtitleFile(localFile);
+    expect(dom.subtitleSelect.value).toBe("local");
+
+    Object.defineProperty(dom.videoElement, "currentTime", {
+      value: 12,
+      writable: true,
+      configurable: true,
+    });
+    dom.videoElement.dispatchEvent(new Event("timeupdate"));
+    expect(dom.subtitleOverlay.classList.contains("hidden")).toBe(false);
+    expect(dom.subtitleOverlay.textContent).toContain("Legenda local!");
+
+    // Subtitle background color change including "none" (no background)
+    dom.subtitleBgSelect.value = "none";
+    dom.subtitleBgSelect.dispatchEvent(new Event("change"));
+    expect(dom.subtitleOverlay.dataset.subtitleBg).toBe("none");
+    expect(dom.subtitleOverlay.style.getPropertyValue("--ncvp-subtitle-bg")).toBe("transparent");
+    expect(state.prefs.subtitleBackground).toBe("none");
+
+    dom.subtitleBgSelect.value = "navy";
+    dom.subtitleBgSelect.dispatchEvent(new Event("change"));
+    expect(dom.subtitleOverlay.dataset.subtitleBg).toBe("navy");
+    expect(state.prefs.subtitleBackground).toBe("navy");
+
+    // Audio-only direct MP4 (e.g. mp4v codec unsupported by browser) falls back to transcode
+    state.capabilities = { ffmpegEnabled: true };
+    state.isTranscodedStream = false;
+    state.triedTranscodeFallback = false;
+    const transcodeSpy = vi
+      .spyOn(player, "switchToTranscodedStream")
+      .mockResolvedValue(undefined);
+    Object.defineProperty(dom.videoElement, "duration", {
+      value: 5191,
+      configurable: true,
+    });
+    Object.defineProperty(dom.videoElement, "videoWidth", {
+      value: 0,
+      configurable: true,
+    });
+    Object.defineProperty(dom.videoElement, "videoHeight", {
+      value: 0,
+      configurable: true,
+    });
+    dom.videoElement.dispatchEvent(new Event("loadedmetadata"));
+    expect(transcodeSpy).toHaveBeenCalledWith(state.currentVideo, 12);
+    transcodeSpy.mockRestore();
   });
 
   it("recovers transcoded stream on stall, mid-stream premature end, and mid-stream error", async () => {

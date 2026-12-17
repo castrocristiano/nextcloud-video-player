@@ -122,7 +122,14 @@ OC.L10N.register(
     "Subtitle synchronization offset": "Ajuste de sincronia da legenda",
     "Decrease subtitle size": "Diminuir tamanho da legenda",
     "Increase subtitle size": "Aumentar tamanho da legenda",
-    "Subtitle font size": "Tamanho da fonte da legenda"
+    "Subtitle font size": "Tamanho da fonte da legenda",
+    "Load local subtitle (.srt / .vtt)": "Carregar legenda local (.srt / .vtt)",
+    "Local": "Local",
+    "Subtitle background": "Fundo da legenda",
+    "Default background": "Fundo padrão",
+    "Black background": "Fundo preto",
+    "Dark blue background": "Fundo azul escuro",
+    "No background": "Sem fundo"
   },
   "nplurals=2; plural=(n > 1);"
 );

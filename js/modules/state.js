@@ -4,6 +4,7 @@ import { computeProgressEntry } from "./formatters.js";
 const LEGACY_PREFS_CACHE_KEY = "ncvp:prefs";
 const PREFS_CACHE_PREFIX = "ncvp:prefs:";
 const PROGRESS_CACHE_PREFIX = "ncvp:progress:";
+const VALID_SUBTITLE_BACKGROUNDS = new Set(["dark", "black", "navy", "none"]);
 
 export function getPrefsCacheKey(userId = "") {
   const cleanUser = String(userId || "").trim();
@@ -21,6 +22,7 @@ export function getDefaultPreferences() {
     lastRootId: null,
     lastFolderPath: null,
     subtitleScale: 1.0,
+    subtitleBackground: "dark",
   };
 }
 
@@ -77,6 +79,11 @@ export function loadCachedPreferences(userId = "") {
       Number.isFinite(parsedScale) && parsedScale > 0
         ? Math.round(Math.min(2.0, Math.max(0.75, parsedScale)) * 100) / 100
         : 1.0;
+    const subtitleBackground = VALID_SUBTITLE_BACKGROUNDS.has(
+      parsed.subtitleBackground
+    )
+      ? parsed.subtitleBackground
+      : "dark";
 
     return {
       playbackRate: Number(parsed.playbackRate) || 1.0,
@@ -92,6 +99,7 @@ export function loadCachedPreferences(userId = "") {
       lastRootId: parsed.lastRootId || null,
       lastFolderPath: parsed.lastFolderPath || null,
       subtitleScale,
+      subtitleBackground,
     };
   } catch {
     return defaults;

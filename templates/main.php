@@ -211,6 +211,8 @@ $userId = isset($_['userId']) ? (string) $_['userId'] : '';
                         <select id="subtitleSelect" aria-label="<?php p($l->t('Select local subtitle')); ?>">
                             <option value="-1"><?php p($l->t('Disabled')); ?></option>
                         </select>
+                        <button type="button" id="subtitleFileBtn" class="ncvp-btn ncvp-btn-secondary ncvp-btn-sm" title="<?php p($l->t('Load local subtitle (.srt / .vtt)')); ?>">+ .srt</button>
+                        <input type="file" id="subtitleFileInput" accept=".srt,.vtt" class="hidden" aria-label="<?php p($l->t('Load local subtitle (.srt / .vtt)')); ?>" />
                         <div class="ncvp-sub-sync-group" id="subSyncGroup">
                             <button type="button" id="subSyncMinusBtn" class="ncvp-btn ncvp-btn-secondary ncvp-btn-sm" title="<?php p($l->t('Advance subtitle (-0.5s)')); ?>">-0.5s</button>
                             <span id="subSyncLabel" class="ncvp-seek-time" title="<?php p($l->t('Subtitle synchronization offset')); ?>">0.0s</span>
@@ -221,6 +223,12 @@ $userId = isset($_['userId']) ? (string) $_['userId'] : '';
                             <span id="subSizeLabel" class="ncvp-seek-time" title="<?php p($l->t('Subtitle font size')); ?>">100%</span>
                             <button type="button" id="subSizePlusBtn" class="ncvp-btn ncvp-btn-secondary ncvp-btn-sm" title="<?php p($l->t('Increase subtitle size')); ?>" aria-label="<?php p($l->t('Increase subtitle size')); ?>">A+</button>
                         </div>
+                        <select id="subtitleBgSelect" aria-label="<?php p($l->t('Subtitle background')); ?>" title="<?php p($l->t('Subtitle background')); ?>">
+                            <option value="dark"><?php p($l->t('Default background')); ?></option>
+                            <option value="black"><?php p($l->t('Black background')); ?></option>
+                            <option value="navy"><?php p($l->t('Dark blue background')); ?></option>
+                            <option value="none"><?php p($l->t('No background')); ?></option>
+                        </select>
                     </div>
 
                     <div class="ncvp-toolbar-group">

@@ -12,12 +12,14 @@ use OCP\Files\NotFoundException;
 class SubtitleService
 {
     private const SUPPORTED_EXTENSIONS = ['vtt', 'srt'];
+    private const SUBTITLE_SUBFOLDERS = ['subs', 'subtitles', 'legendas'];
 
     /**
-     * Discovers sibling subtitle files (.vtt and .srt) in the same folder that match the video's base name.
+     * Discovers subtitle files (.vtt and .srt) in the same folder and standard subtitle subfolders,
+     * prioritizing files matching the video's base name.
      *
      * @param list<\OCP\Files\Node> $folderNodes
-     * @return list<array{filename: string, relativePath: string, format: string, lang: string, label: string}>
+     * @return list<array{filename: string, relativePath: string, format: string, lang: string, label: string, exactMatch: bool}>
      */
     public function discoverSubtitlesForVideo(
         string $videoFilename,
@@ -34,6 +36,10 @@ class SubtitleService
         $subtitles = [];
 
         foreach ($folderNodes as $node) {
+            if ($node instanceof Folder && $node->isReadable()) {
+                $this->collectSubfolderSubtitles($node, $videoBase, $videoBaseLower, $cleanDir, $subtitles);
+                continue;
+            }
             $matched = $this->matchSubtitleNode($node, $videoBase, $videoBaseLower, $cleanDir);
             if ($matched !== null) {
                 $subtitles[] = $matched;
@@ -42,17 +48,50 @@ class SubtitleService
 
         usort(
             $subtitles,
-            static fn (array $a, array $b): int => strnatcasecmp($a['label'], $b['label'])
+            static function (array $a, array $b): int {
+                if ($a['exactMatch'] !== $b['exactMatch']) {
+                    return $a['exactMatch'] ? -1 : 1;
+                }
+                return strnatcasecmp($a['label'], $b['label']);
+            }
         );
 
         return $subtitles;
     }
 
     /**
-     * @return ?array{filename: string, relativePath: string, format: string, lang: string, label: string}
+     * @param list<array{filename: string, relativePath: string, format: string, lang: string, label: string, exactMatch: bool}> $subtitles
      */
-    private function matchSubtitleNode(\OCP\Files\Node $node, string $videoBase, string $videoBaseLower, string $cleanDir): ?array
-    {
+    private function collectSubfolderSubtitles(
+        Folder $folder,
+        string $videoBase,
+        string $videoBaseLower,
+        string $cleanDir,
+        array &$subtitles
+    ): void {
+        $folderName = $folder->getName();
+        if (!in_array(strtolower($folderName), self::SUBTITLE_SUBFOLDERS, true)) {
+            return;
+        }
+        $subDir = $cleanDir === '' ? $folderName : $cleanDir . '/' . $folderName;
+        foreach ($folder->getDirectoryListing() as $child) {
+            $matched = $this->matchSubtitleNode($child, $videoBase, $videoBaseLower, $subDir, $folderName);
+            if ($matched !== null) {
+                $subtitles[] = $matched;
+            }
+        }
+    }
+
+    /**
+     * @return ?array{filename: string, relativePath: string, format: string, lang: string, label: string, exactMatch: bool}
+     */
+    private function matchSubtitleNode(
+        \OCP\Files\Node $node,
+        string $videoBase,
+        string $videoBaseLower,
+        string $cleanDir,
+        string $subfolderPrefix = ''
+    ): ?array {
         $name = ($node instanceof File && $node->isReadable()) ? $node->getName() : '';
         $ext = ($name !== '' && !str_starts_with($name, '.'))
             ? strtolower(pathinfo($name, PATHINFO_EXTENSION))
@@ -65,12 +104,16 @@ class SubtitleService
         $subBase = $this->stripExtension($name);
         $subBaseLower = mb_strtolower($subBase, 'UTF-8');
         $suffix = $this->extractSubtitleSuffix($subBase, $subBaseLower, $videoBase, $videoBaseLower);
-        if ($suffix === null) {
-            return null;
-        }
+        $exactMatch = $suffix !== null;
 
-        $lang = $suffix !== '' ? $suffix : 'default';
-        $label = $suffix !== '' ? $suffix . ' (.' . $ext . ')' : 'Default (.' . $ext . ')';
+        if ($exactMatch) {
+            $lang = $suffix !== '' ? $suffix : 'default';
+            $label = $suffix !== '' ? $suffix . ' (.' . $ext . ')' : 'Default (.' . $ext . ')';
+        } else {
+            $lang = 'custom';
+            $displayPrefix = $subfolderPrefix !== '' ? $subfolderPrefix . '/' : '';
+            $label = $displayPrefix . $subBase . ' (.' . $ext . ')';
+        }
         $relPath = $cleanDir === '' ? '/' . $name : '/' . $cleanDir . '/' . $name;
 
         return [
@@ -79,6 +122,7 @@ class SubtitleService
             'format' => $ext,
             'lang' => $lang,
             'label' => $label,
+            'exactMatch' => $exactMatch,
         ];
     }
 
