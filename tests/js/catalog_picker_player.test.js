@@ -814,4 +814,52 @@ describe("catalog, picker, and player modules", () => {
     expect(transcodeSpy).toHaveBeenCalledWith(state.currentVideo, 12);
     transcodeSpy.mockRestore();
   });
+
+  it("recovers transcoded stream on stall, mid-stream premature end, and mid-stream error", async () => {
+    const dom = setupDomFixture();
+    const state = createAppState();
+    state.videos = [{ id: "v1", name: "ep104.avi", rootId: "r1", relativePath: "/ep104.avi" }];
+    state.currentVideo = state.videos[0];
+    state.isTranscodedStream = true;
+    state.totalDuration = 1352;
+    state.transcodeBaseOffset = 176;
+    dom.playerModal.classList.remove("hidden");
+
+    const sessionManager = {
+      startSession: vi.fn().mockResolvedValue({ sessionToken: "tok" }),
+      startHeartbeatLoop: vi.fn(),
+      sendHeartbeat: vi.fn().mockResolvedValue({}),
+      closeCurrentSession: vi.fn().mockResolvedValue({}),
+    };
+    const player = new VideoPlayerController(dom, state, sessionManager);
+    player.bindEvents();
+    const recoverSpy = vi.spyOn(player, "switchToTranscodedStream").mockResolvedValue(undefined);
+
+    Object.defineProperty(dom.videoElement, "paused", { value: false, configurable: true });
+    Object.defineProperty(dom.videoElement, "ended", { value: false, configurable: true });
+    Object.defineProperty(dom.videoElement, "currentTime", { value: 672, writable: true, configurable: true });
+
+    // 1. Stall watchdog triggers recovery after 8000ms
+    vi.useFakeTimers();
+    dom.videoElement.dispatchEvent(new Event("stalled"));
+    await vi.advanceTimersByTimeAsync(8100);
+    expect(recoverSpy).toHaveBeenCalledWith(state.videos[0], 848);
+    expect(state.transcodeStallRetries).toBe(1);
+    vi.useRealTimers();
+
+    // 2. Mid-stream premature ended recovers from current position
+    dom.videoElement.dispatchEvent(new Event("ended"));
+    expect(recoverSpy).toHaveBeenCalledTimes(2);
+    expect(state.transcodeStallRetries).toBe(2);
+
+    // 3. Mid-stream error recovers from current position
+    dom.videoElement.dispatchEvent(new Event("error"));
+    expect(recoverSpy).toHaveBeenCalledTimes(3);
+    expect(state.transcodeStallRetries).toBe(3);
+
+    // 4. Playing resets retry counter
+    dom.videoElement.dispatchEvent(new Event("playing"));
+    expect(state.transcodeStallRetries).toBe(0);
+    recoverSpy.mockRestore();
+  });
 });

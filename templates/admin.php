@@ -20,10 +20,10 @@ $maxConcurrent = isset($_['maxConcurrentSessions']) ? (int) $_['maxConcurrentSes
     <form id="ncvpAdminForm" class="ncvp-admin-form">
         <div class="ncvp-admin-field">
             <label for="ncvpGlobalFoldersInput">
-                <strong><?php p($l->t('Pre-configured Global Folders (one path per line, optional label after "|")')); ?></strong>
+                <strong><?php p($l->t('Pre-configured Global Folders (one path per line, optional label after "%s")', ['|'])); ?></strong>
             </label>
             <p class="ncvp-admin-help">
-                <?php p($l->t('Example: /Movies | Movies Library')); ?>
+                <?php p($l->t('Example: %s', ['/Movies | Movies Library'])); ?>
             </p>
             <textarea id="ncvpGlobalFoldersInput" rows="5" class="ncvp-admin-textarea"><?php
                 $lines = [];

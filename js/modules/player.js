@@ -15,6 +15,8 @@ export const SUBTITLE_BACKGROUNDS = {
   none: "transparent",
 };
 export const TRANSCODE_SEEK_DEBOUNCE_MS = 300;
+export const TRANSCODE_STALL_RECOVERY_MS = 8000;
+export const MAX_TRANSCODE_STALL_RETRIES = 3;
 export const TRANSCODE_EXTENSIONS = new Set([
   "avi",
   "mkv",
@@ -110,6 +112,7 @@ export class VideoPlayerController {
     this.fsHideTimer = null;
     this.autoplayTimer = null;
     this.seekDebounceTimer = null;
+    this.stallRecoveryTimer = null;
     this.pendingSeekTarget = null;
     this.localSubtitle = null;
     this.autoplayRemaining = AUTOPLAY_COUNTDOWN_SECONDS;
@@ -351,18 +354,30 @@ export class VideoPlayerController {
 
     dom.videoElement.addEventListener("waiting", () => {
       this.setLoadingSpinner(true);
+      this.scheduleStallRecovery();
+    });
+
+    dom.videoElement.addEventListener("stalled", () => {
+      this.scheduleStallRecovery();
     });
 
     dom.videoElement.addEventListener("seeking", () => {
       this.setLoadingSpinner(true);
     });
 
+    dom.videoElement.addEventListener("pause", () => {
+      this.cancelStallRecovery();
+    });
+
     dom.videoElement.addEventListener("canplay", () => {
       this.setLoadingSpinner(false);
+      this.cancelStallRecovery();
     });
 
     dom.videoElement.addEventListener("playing", () => {
       this.setLoadingSpinner(false);
+      this.cancelStallRecovery();
+      state.transcodeStallRetries = 0;
     });
 
     dom.videoElement.addEventListener("seeked", () => {
@@ -371,11 +386,13 @@ export class VideoPlayerController {
 
     dom.videoElement.addEventListener("ended", () => {
       this.setLoadingSpinner(false);
+      this.cancelStallRecovery();
       this.handleVideoEnded();
     });
 
     dom.videoElement.addEventListener("error", () => {
       this.setLoadingSpinner(false);
+      this.cancelStallRecovery();
       if (
         state.capabilities?.ffmpegEnabled &&
         !state.isTranscodedStream &&
@@ -384,6 +401,12 @@ export class VideoPlayerController {
       ) {
         state.triedTranscodeFallback = true;
         this.switchToTranscodedStream(state.currentVideo, 0);
+        return;
+      }
+      const absTime =
+        (Number(dom.videoElement.currentTime) || 0) +
+        (state.transcodeBaseOffset || 0);
+      if (absTime > 0 && this.recoverTranscodedStream(absTime)) {
         return;
       }
       dom.playerErrorBanner?.classList.remove("hidden");
@@ -409,6 +432,8 @@ export class VideoPlayerController {
     state.triedTranscodeFallback = false;
     state.triedResumeFallback = false;
     this.localSubtitle = null;
+    state.transcodeStallRetries = 0;
+    this.cancelStallRecovery();
 
     if (dom.subSyncLabel) {
       dom.subSyncLabel.textContent = "0.0s";
@@ -1164,15 +1189,71 @@ export class VideoPlayerController {
     }, FULLSCREEN_HIDE_DELAY_MS);
   }
 
+  cancelStallRecovery() {
+    if (this.stallRecoveryTimer) {
+      clearTimeout(this.stallRecoveryTimer);
+      this.stallRecoveryTimer = null;
+    }
+  }
+
+  scheduleStallRecovery() {
+    const { dom, state } = this;
+    if (
+      !state.isTranscodedStream ||
+      !state.currentVideo ||
+      !dom.videoElement ||
+      dom.videoElement.paused ||
+      dom.videoElement.ended ||
+      dom.playerModal?.classList.contains("hidden")
+    ) {
+      return;
+    }
+    this.cancelStallRecovery();
+    this.stallRecoveryTimer = setTimeout(() => {
+      this.stallRecoveryTimer = null;
+      if (
+        !dom.videoElement ||
+        dom.videoElement.paused ||
+        dom.videoElement.ended ||
+        dom.playerModal?.classList.contains("hidden")
+      ) {
+        return;
+      }
+      const absTime =
+        (Number(dom.videoElement.currentTime) || 0) +
+        (state.transcodeBaseOffset || 0);
+      this.recoverTranscodedStream(absTime);
+    }, TRANSCODE_STALL_RECOVERY_MS);
+  }
+
+  recoverTranscodedStream(targetSeconds) {
+    const { state } = this;
+    const totalDur = Number(state.totalDuration) || 0;
+    const safeTarget = Math.max(0, Number(targetSeconds) || 0);
+    const hasRemainingDuration = totalDur <= 0 || safeTarget < totalDur - 10;
+    if (
+      !state.isTranscodedStream ||
+      !state.currentVideo ||
+      !hasRemainingDuration ||
+      (state.transcodeStallRetries || 0) >= MAX_TRANSCODE_STALL_RETRIES
+    ) {
+      return false;
+    }
+    state.transcodeStallRetries = (state.transcodeStallRetries || 0) + 1;
+    this.switchToTranscodedStream(state.currentVideo, safeTarget);
+    return true;
+  }
+
   async handleVideoEnded() {
     const { dom, state } = this;
     const localPlayed = Number(dom.videoElement?.currentTime) || 0;
     const totalDur = Number(state.totalDuration) || 0;
+    const absPlayed = (state.transcodeBaseOffset || 0) + localPlayed;
     const isPrematureTranscodeEnd =
       state.isTranscodedStream &&
       state.transcodeBaseOffset > 0 &&
       localPlayed < 5 &&
-      (totalDur <= 0 || state.transcodeBaseOffset + localPlayed < totalDur - 3);
+      (totalDur <= 0 || absPlayed < totalDur - 3);
     if (isPrematureTranscodeEnd) {
       if (!state.triedResumeFallback && state.currentVideo) {
         state.triedResumeFallback = true;
@@ -1181,6 +1262,15 @@ export class VideoPlayerController {
         return;
       }
       dom.playerErrorBanner?.classList.remove("hidden");
+      return;
+    }
+
+    const isMidStreamCut =
+      state.isTranscodedStream &&
+      totalDur > 0 &&
+      localPlayed >= 5 &&
+      absPlayed < totalDur - 10;
+    if (isMidStreamCut && this.recoverTranscodedStream(absPlayed)) {
       return;
     }
 
@@ -1246,6 +1336,7 @@ export class VideoPlayerController {
   async closePlayer() {
     this.cancelAutoplayCountdown();
     this.cancelPendingSeek();
+    this.cancelStallRecovery();
     this.pendingDirectResume = false;
     this.setLoadingSpinner(false);
     const { dom, state } = this;
