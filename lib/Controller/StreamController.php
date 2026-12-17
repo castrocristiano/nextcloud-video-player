@@ -186,7 +186,7 @@ class StreamController extends Controller
                 $this->writeFailed = false;
 
                 $file = $this->file;
-                $this->ffmpegService->transcodeStreamToCallback(
+                $transcodeSucceeded = $this->ffmpegService->transcodeStreamToCallback(
                     $this->stream,
                     $this->startSeconds,
                     function (string $chunk) use ($output, $partHandle): void {
@@ -208,7 +208,7 @@ class StreamController extends Controller
                 if (is_resource($partHandle)) {
                     @fclose($partHandle);
                 }
-                $this->finalizeCachedPartFile($partMp4);
+                $this->finalizeCachedPartFile($partMp4, $transcodeSucceeded);
             }
 
             /**
@@ -223,9 +223,10 @@ class StreamController extends Controller
                 return [$partMp4, @fopen($partMp4, 'wb')];
             }
 
-            private function finalizeCachedPartFile(string $partMp4): void
+            private function finalizeCachedPartFile(string $partMp4, bool $transcodeSucceeded): void
             {
-                $isComplete = !$this->writeFailed
+                $isComplete = $transcodeSucceeded
+                    && !$this->writeFailed
                     && connection_aborted() === 0
                     && is_file($partMp4)
                     && ((int) @filesize($partMp4)) > 0

@@ -39,12 +39,12 @@ class LoopbackRangeProxy
         callable $writer,
         ?string $cacheKeyPrefix = null,
         ?callable $streamReopener = null
-    ): void {
+    ): bool {
         $address = @stream_socket_get_name($server, false);
         if (!is_string($address) || $address === '') {
             @fclose($server);
             @fclose($inputStream);
-            return;
+            return false;
         }
 
         $blockCache = $this->initDistributedBlockCache($cacheKeyPrefix);
@@ -65,7 +65,7 @@ class LoopbackRangeProxy
         if (!is_resource($process)) {
             @fclose($server);
             @fclose($inputStream);
-            return;
+            return false;
         }
 
         @fclose($pipes[0]);
@@ -87,8 +87,9 @@ class LoopbackRangeProxy
             'streamReopener' => $streamReopener,
         ];
 
+        $completed = false;
         try {
-            $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer);
+            $completed = $this->runLoopbackEventLoop($loopContext, $clients, $memBlocks, $writer);
         } finally {
             foreach ($clients as $c) {
                 if (is_resource($c['sock'])) {
@@ -100,13 +101,16 @@ class LoopbackRangeProxy
                     @fclose($pipes[$idx]);
                 }
             }
-            @proc_terminate($process);
-            @proc_close($process);
+            if (!$completed) {
+                @proc_terminate($process);
+            }
+            $exitCode = @proc_close($process);
             @fclose($server);
             if (is_resource($loopContext['inputStream'])) {
                 @fclose($loopContext['inputStream']);
             }
         }
+        return $completed && $exitCode === 0 && connection_aborted() === 0;
     }
 
     /**
@@ -217,7 +221,7 @@ class LoopbackRangeProxy
      * @param array<int, string> $memBlocks
      * @param callable(string): void $writer
      */
-    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer): void
+    private function runLoopbackEventLoop(array &$ctx, array &$clients, array &$memBlocks, callable $writer): bool
     {
         $server = $ctx['server'];
         $pipes = $ctx['pipes'];
@@ -232,19 +236,20 @@ class LoopbackRangeProxy
             $write = $this->collectClientWriteSockets($clients, $read);
 
             if ($read === [$server] && $write === [] && (!is_resource($pipes[1]) || @feof($pipes[1]))) {
-                break;
+                return true;
             }
 
             $writeParam = $write !== [] ? $write : null;
             $except = null;
             if (@stream_select($read, $writeParam, $except, 0, 50000) === false) {
-                break;
+                return false;
             }
 
             $this->acceptLoopbackClient($server, $read, $clients);
             $this->serviceLoopbackClients($ctx, $clients, $read, $writeParam, $memBlocks);
             $this->drainPipes($pipes, $read, $writer);
         }
+        return false;
     }
 
     /**
