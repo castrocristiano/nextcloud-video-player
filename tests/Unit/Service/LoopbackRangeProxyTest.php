@@ -124,7 +124,7 @@ class LoopbackRangeProxyTest extends TestCase
             static function (string $chunk) use (&$received): void {
                 $received .= $chunk;
             },
-            'test_prefix'
+            ['cacheKeyPrefix' => 'test_prefix']
         );
 
         $this->assertSame('CDEFGH', $received);
@@ -171,8 +171,10 @@ class LoopbackRangeProxyTest extends TestCase
             static function (string $chunk) use (&$received): void {
                 $received .= $chunk;
             },
-            'reopen_prefix',
-            $reopener
+            [
+                'cacheKeyPrefix' => 'reopen_prefix',
+                'streamReopener' => $reopener,
+            ]
         );
 
         $this->assertSame(1, $reopenCount);

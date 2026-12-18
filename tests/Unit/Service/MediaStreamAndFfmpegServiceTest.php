@@ -240,6 +240,11 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
                 'test_loop'
             );
             $this->assertSame('LOOPBACK_MP4', $loopOut);
+
+            $copyCmd = $loopService->buildTranscodeCommand('/tmp/movie.mkv', 30.0, 'h264');
+            $this->assertContains('-c:v', $copyCmd);
+            $this->assertContains('copy', $copyCmd);
+            $this->assertNotContains('libx264', $copyCmd);
         } finally {
             @unlink($fakeLoopFfmpeg);
         }
