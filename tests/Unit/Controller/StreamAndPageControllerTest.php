@@ -237,6 +237,95 @@ class StreamAndPageControllerTest extends TestCase
         $this->assertSame(6144.84, $resp->getData()['duration']);
     }
 
+    public function testProbeFallsBackToFullStreamDurationWhenHeaderHasNone(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null): mixed => match ($k) {
+            'path' => '/VTS_01_1.VOB',
+            default => $d,
+        });
+
+        $roots = [['id' => 'rk1', 'path' => '/Movies', 'label' => 'Movies', 'scope' => 'global']];
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn($roots);
+
+        $file = $this->createMock(File::class);
+        $file->method('getName')->willReturn('VTS_01_1.VOB');
+        $file->method('getSize')->willReturn(732882944);
+        $file->method('getMTime')->willReturn(1222256714);
+        $file->method('fopen')->willReturnCallback(static fn () => fopen('php://memory', 'r+'));
+
+        $folderNode = $this->createMock(Folder::class);
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')->willReturn([
+            'root' => $roots[0],
+            'rootFolder' => $folderNode,
+            'file' => $file,
+            'relativePath' => '/VTS_01_1.VOB',
+        ]);
+
+        $catalogService = new VideoCatalogService(
+            $folderService,
+            $resolver,
+            new SubtitleService(),
+            $this->createMock(ProgressService::class)
+        );
+
+        $ffmpegService = $this->createMock(FfmpegService::class);
+        $ffmpegService->method('isTranscodingEnabled')->willReturn(true);
+        $ffmpegService->method('probeStreamHeader')->willReturn([
+            'duration' => 0.0,
+            'videoCodec' => 'mpeg2video',
+            'audioCodec' => 'ac3',
+            'canTranscode' => true,
+        ]);
+        $ffmpegService->expects($this->once())->method('probeSeekableStreamDuration')->with(
+            $this->anything(),
+            732882944,
+            'blk2_' . hash('sha256', 'alice|rk1|/VTS_01_1.VOB|732882944|1222256714')
+        )->willReturn(1200.5);
+        $ffmpegService->expects($this->never())->method('probeLocalFile');
+
+        $cache = $this->createMock(ICache::class);
+        $cache->method('get')->willReturn(null);
+        $cache->expects($this->once())->method('set')->with(
+            $this->anything(),
+            $this->callback(static fn (array $info): bool => $info['duration'] === 1200.5)
+        );
+        $cacheFactory = $this->createMock(ICacheFactory::class);
+        $cacheFactory->method('createDistributed')->willReturn($cache);
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $controller = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $resolver,
+            $catalogService,
+            new MediaStreamService(),
+            $ffmpegService,
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $this->createMock(IPreview::class),
+            $l10n,
+            $cacheFactory
+        );
+
+        $resp = $controller->probe('rk1');
+        $this->assertSame(Http::STATUS_OK, $resp->getStatus());
+        $this->assertSame(1200.5, $resp->getData()['duration']);
+        $this->assertSame('mpeg2video', $resp->getData()['videoCodec']);
+    }
+
     public function testPageControllerPassesAuthenticatedUserIdToTemplate(): void
     {
         $request = $this->createMock(IRequest::class);

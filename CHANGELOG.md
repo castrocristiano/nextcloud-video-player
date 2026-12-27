@@ -13,6 +13,7 @@ All notable changes to **`folder_video_player`** are documented in this file.
 - Optional 100% offline client-side audio decoding module (`js/modules/client-decoder.js`) using local `WebCodecs`/`Web Audio API` with automatic server-side fallback.
 - Administrator settings for per-strategy playback policies and hardware acceleration mode, exposed securely to the frontend via `PageController` (`data-playback-policies`).
 - Manual playback mode selector (`#playbackModeSelect`) and technical playback telemetry panel (`#playbackInfoPanel`) in the integrated video player UI.
+- DVD-Video `.vob` support in the catalog, search, and transcoded playback, hiding menu files (`VIDEO_TS.VOB`, `VTS_nn_0.VOB`), with full-stream duration probing through `LoopbackRangeProxy` for containers without duration in their header (`.vob`, `.mpg`) and head/tail block cache reuse by the subsequent transcode.
 
 ## [0.1.0] - 2026-11-21
 

@@ -12,6 +12,7 @@ use Psr\Log\LoggerInterface;
 class FfmpegService
 {
     public const STREAM_MODES = FfmpegCommandBuilder::STREAM_MODES;
+    private const DURATION_PROBE_TIMEOUT_SECONDS = 20.0;
 
     /** @var null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} */
     private $commandRunner;
@@ -130,6 +131,57 @@ class FfmpegService
         }
 
         return $this->parseFfprobeJsonOutput($stdout);
+    }
+
+    /**
+     * Probes the duration of containers that do not store it in their header (e.g. MPEG-PS .vob/.mpg)
+     * by giving ffprobe random access to the whole stream through the loopback Range proxy.
+     * Takes ownership of $inputStream and returns 0.0 when the duration cannot be determined.
+     *
+     * @param resource $inputStream
+     * @param ?string $cacheKeyPrefix Same prefix as the transcode, so it can reuse the probed head/tail blocks
+     * @param null|callable(): (resource|false) $streamReopener
+     */
+    public function probeSeekableStreamDuration(
+        $inputStream,
+        int $fileSize,
+        ?string $cacheKeyPrefix = null,
+        ?callable $streamReopener = null
+    ): float {
+        $isUsable = $this->isTranscodingEnabled()
+            && $fileSize > 0
+            && stream_get_meta_data($inputStream)['seekable'];
+        $server = $isUsable ? @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr) : false;
+        if (!is_resource($server)) {
+            @fclose($inputStream);
+            return 0.0;
+        }
+
+        $stdout = '';
+        $deadline = microtime(true) + self::DURATION_PROBE_TIMEOUT_SECONDS;
+        $succeeded = $this->loopbackProxy->serve(
+            $inputStream,
+            $fileSize,
+            $server,
+            fn (string $url): array => $this->buildFfprobeCommand($url),
+            static function (string $chunk) use (&$stdout): void {
+                $stdout .= $chunk;
+            },
+            [
+                'cacheKeyPrefix' => $cacheKeyPrefix,
+                'streamReopener' => $streamReopener,
+                'shouldAbort' => static fn (): bool => microtime(true) >= $deadline,
+            ]
+        );
+        if (!$succeeded) {
+            return 0.0;
+        }
+
+        try {
+            return $this->parseFfprobeJsonOutput($stdout)['duration'];
+        } catch (FfmpegProbeException) {
+            return 0.0;
+        }
     }
 
     /**

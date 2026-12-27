@@ -140,4 +140,23 @@ class VideoCatalogServiceTest extends TestCase
         $this->expectException(\OCP\Files\NotFoundException::class);
         $badCatalog->listFolder('alice', 'rk1', '/Interstellar.mp4');
     }
+
+    public function testDvdVobTitlesAreSupportedWhileMenuFilesAreHidden(): void
+    {
+        $catalogService = new VideoCatalogService(
+            $this->createMock(FolderConfigService::class),
+            $this->createMock(SafeNodeResolver::class),
+            new SubtitleService(),
+            $this->createMock(ProgressService::class)
+        );
+
+        foreach (['VTS_01_1.VOB', 'vts_12_9.vob', 'VTS_01_10.VOB', 'Holiday.vob'] as $title) {
+            $this->assertTrue($catalogService->isSupportedVideoFilename($title), $title);
+            $this->assertTrue($catalogService->requiresTranscodeFallback($title), $title);
+            $this->assertSame('video/dvd', $catalogService->getMimeTypeForFilename($title), $title);
+        }
+        foreach (['VIDEO_TS.VOB', 'video_ts.vob', 'VTS_01_0.VOB', 'VTS_01_0.IFO', 'VTS_01_0.BUP'] as $nonTitle) {
+            $this->assertFalse($catalogService->isSupportedVideoFilename($nonTitle), $nonTitle);
+        }
+    }
 }
