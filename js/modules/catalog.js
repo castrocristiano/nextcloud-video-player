@@ -3,6 +3,51 @@ import { formatBytes, formatDate, formatDuration } from "./formatters.js";
 import { t } from "./i18n.js";
 import { getVideoProgress } from "./state.js";
 
+export const MAX_CONCURRENT_THUMBNAILS = 4;
+
+const thumbnailQueue = [];
+let activeThumbnailLoads = 0;
+
+export function resetThumbnailQueue() {
+  thumbnailQueue.length = 0;
+  activeThumbnailLoads = 0;
+}
+
+export function getThumbnailQueueStats() {
+  return {
+    active: activeThumbnailLoads,
+    queued: thumbnailQueue.length,
+  };
+}
+
+function pumpThumbnailQueue() {
+  while (activeThumbnailLoads < MAX_CONCURRENT_THUMBNAILS && thumbnailQueue.length > 0) {
+    const next = thumbnailQueue.shift();
+    if (!next) {
+      continue;
+    }
+    activeThumbnailLoads += 1;
+    const { img, url } = next;
+    let settled = false;
+    const finalize = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      activeThumbnailLoads = Math.max(0, activeThumbnailLoads - 1);
+      pumpThumbnailQueue();
+    };
+    img.addEventListener("load", finalize, { once: true });
+    img.addEventListener("error", finalize, { once: true });
+    img.src = url;
+  }
+}
+
+function enqueueThumbnailLoad(img, url) {
+  thumbnailQueue.push({ img, url });
+  pumpThumbnailQueue();
+}
+
 export function renderContinueWatching(dom, state, onResumeLastWatched) {
   if (!dom.continueWatchingBanner) {
     return;
@@ -121,9 +166,11 @@ function createVideoCard(video, index, state, onPlayVideo) {
   img.className = "ncvp-video-thumb";
   img.loading = "lazy";
   img.alt = video.title || video.name;
-  img.src = buildAppUrl(`/api/v1/thumb/${encodeURIComponent(video.rootId)}`, {
+  const thumbUrl = buildAppUrl(`/api/v1/thumb/${encodeURIComponent(video.rootId)}`, {
     path: video.relativePath,
   });
+  img.dataset.thumbSrc = thumbUrl;
+  enqueueThumbnailLoad(img, thumbUrl);
   thumbWrap.appendChild(img);
 
   const prog = getVideoProgress(state, video);

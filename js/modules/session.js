@@ -11,6 +11,7 @@ export class PlaybackSessionManager {
   }
 
   async startSession(video, streamMode = "direct") {
+    this.stopHeartbeatLoop();
     await this.closeCurrentSession();
 
     const response = await apiPost("/api/v1/sessions", {

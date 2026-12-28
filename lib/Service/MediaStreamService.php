@@ -102,8 +102,9 @@ class MediaStreamService
      *
      * @param resource $stream
      * @param callable(string): void $writer
+     * @param null|callable(): bool $shouldAbort
      */
-    public function streamRangeSlice($stream, int $start, int $length, callable $writer): void
+    public function streamRangeSlice($stream, int $start, int $length, callable $writer, ?callable $shouldAbort = null): void
     {
         try {
             if ($length <= 0) {
@@ -116,6 +117,9 @@ class MediaStreamService
 
             $remaining = $length;
             while ($remaining > 0 && !feof($stream)) {
+                if (connection_aborted() !== 0 || ($shouldAbort !== null && $shouldAbort())) {
+                    break;
+                }
                 $readSize = min(self::CHUNK_SIZE, $remaining);
                 $chunk = fread($stream, $readSize);
                 if ($chunk === false || $chunk === '') {
