@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  MAX_CONCURRENT_THUMBNAILS,
+  getThumbnailQueueStats,
   renderBreadcrumbs,
   renderCatalog,
   renderContinueWatching,
   renderRootsTabs,
+  resetThumbnailQueue,
 } from "../../js/modules/catalog.js";
 import {
   addSelectedFoldersToLibrary,
@@ -861,5 +864,56 @@ describe("catalog, picker, and player modules", () => {
     dom.videoElement.dispatchEvent(new Event("playing"));
     expect(state.transcodeStallRetries).toBe(0);
     recoverSpy.mockRestore();
+  });
+
+  it("bounds concurrent thumbnail loads in catalog and avoids redundant probe or stale stream switches", async () => {
+    resetThumbnailQueue();
+    const dom = setupDomFixture();
+    const state = createAppState();
+    state.capabilities = { ffmpegEnabled: true };
+    state.videos = Array.from({ length: 7 }, (_, i) => ({
+      id: `u1:/v${i}.mp4`,
+      rootId: "u1",
+      name: `v${i}.mp4`,
+      relativePath: `/v${i}.mp4`,
+      size: 100,
+      modifiedAt: 1700000000,
+      subtitles: [],
+      progress: i === 0 ? { currentTime: 10, duration: 120, completed: false, progressRatio: 0.08 } : null,
+    }));
+
+    renderCatalog(dom, state, { onOpenFolder: vi.fn(), onPlayVideo: vi.fn() });
+    const imgs = Array.from(dom.videosGrid.querySelectorAll("img.ncvp-video-thumb"));
+    expect(imgs).toHaveLength(7);
+    expect(getThumbnailQueueStats().active).toBe(MAX_CONCURRENT_THUMBNAILS);
+    expect(getThumbnailQueueStats().queued).toBe(3);
+
+    // Completing one thumbnail load promotes the next queued image
+    imgs[0].dispatchEvent(new Event("load"));
+    expect(getThumbnailQueueStats().active).toBe(MAX_CONCURRENT_THUMBNAILS);
+    expect(getThumbnailQueueStats().queued).toBe(2);
+
+    // Player skips probeVideoDuration when savedProgress already has duration and clears src+load before closing
+    const loadSpy = vi.fn();
+    dom.videoElement.load = loadSpy;
+    const sessionManager = {
+      startSession: vi.fn().mockResolvedValue({ sessionToken: "tok-a", progress: state.videos[0].progress }),
+      startHeartbeatLoop: vi.fn(),
+      sendHeartbeat: vi.fn().mockResolvedValue({}),
+      closeCurrentSession: vi.fn().mockResolvedValue({}),
+    };
+    const player = new VideoPlayerController(dom, state, sessionManager);
+    const probeSpy = vi.spyOn(player, "probeVideoDuration").mockResolvedValue(undefined);
+
+    await player.openVideoByIndex(0);
+    expect(probeSpy).not.toHaveBeenCalled();
+
+    // Closing player clears src and calls load() before closeCurrentSession
+    await player.closePlayer();
+    expect(loadSpy).toHaveBeenCalled();
+    expect(dom.videoElement.hasAttribute("src")).toBe(false);
+    expect(sessionManager.closeCurrentSession).toHaveBeenCalled();
+    probeSpy.mockRestore();
+    resetThumbnailQueue();
   });
 });
