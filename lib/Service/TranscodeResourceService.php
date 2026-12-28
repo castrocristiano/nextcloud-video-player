@@ -104,6 +104,25 @@ class TranscodeResourceService
         return $prefix !== [] ? array_merge($prefix, $cmd) : $cmd;
     }
 
+    /**
+     * @param callable(): (?array<string, mixed>) $fallbackProbe
+     */
+    public function resolveCachedVideoCodec(string $probeKey, callable $fallbackProbe): ?string
+    {
+        $probeCache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
+        $cachedProbe = $probeCache?->get($probeKey);
+        if ($probeCache !== null && is_array($cachedProbe) && !array_key_exists('videoCodec', $cachedProbe)) {
+            $probed = $fallbackProbe();
+            if ($probed !== null) {
+                $cachedProbe = $probed;
+                $probeCache->set($probeKey, $probed, 86400);
+            }
+        }
+        return (is_array($cachedProbe) && is_string($cachedProbe['videoCodec'] ?? null))
+            ? $cachedProbe['videoCodec']
+            : null;
+    }
+
     public function finalizeCachedPart(
         string $partMp4,
         string $cachedMp4,

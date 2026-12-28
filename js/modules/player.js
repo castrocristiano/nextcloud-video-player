@@ -15,7 +15,7 @@ export const SUBTITLE_BACKGROUNDS = {
   none: "transparent",
 };
 export const TRANSCODE_SEEK_DEBOUNCE_MS = 300;
-export const TRANSCODE_STALL_RECOVERY_MS = 8000;
+export const TRANSCODE_STALL_RECOVERY_MS = 20000;
 export const MAX_TRANSCODE_STALL_RETRIES = 3;
 export const TRANSCODE_EXTENSIONS = new Set([
   "avi",
@@ -113,6 +113,7 @@ export class VideoPlayerController {
     this.autoplayTimer = null;
     this.seekDebounceTimer = null;
     this.stallRecoveryTimer = null;
+    this.transcodedStreamStarted = false;
     this.pendingSeekTarget = null;
     this.localSubtitle = null;
     this.streamSwitchSeq = 0;
@@ -378,6 +379,7 @@ export class VideoPlayerController {
     dom.videoElement.addEventListener("playing", () => {
       this.setLoadingSpinner(false);
       this.cancelStallRecovery();
+      this.transcodedStreamStarted = true;
       state.transcodeStallRetries = 0;
     });
 
@@ -434,6 +436,7 @@ export class VideoPlayerController {
     state.triedResumeFallback = false;
     this.localSubtitle = null;
     state.transcodeStallRetries = 0;
+    this.transcodedStreamStarted = false;
     this.cancelStallRecovery();
 
     if (dom.subSyncLabel) {
@@ -684,6 +687,8 @@ export class VideoPlayerController {
   async switchToTranscodedStream(video, startOffsetSeconds = 0) {
     const { dom, state } = this;
     const switchSeq = ++this.streamSwitchSeq;
+    this.cancelStallRecovery();
+    this.transcodedStreamStarted = false;
     this.clearVideoElementSource();
     state.isTranscodedStream = true;
     state.transcodeBaseOffset = Math.max(0, Math.floor(Number(startOffsetSeconds) || 0));
@@ -1221,6 +1226,7 @@ export class VideoPlayerController {
     const { dom, state } = this;
     if (
       !state.isTranscodedStream ||
+      !this.transcodedStreamStarted ||
       !state.currentVideo ||
       !dom.videoElement ||
       dom.videoElement.paused ||

@@ -125,12 +125,11 @@ class StreamController extends Controller
             return $this->errorResponse($this->l10n->t($message), $status);
         }
 
-        $probeCache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
         $probeKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
-        $cachedProbe = $probeCache?->get($probeKey);
-        $videoCodec = (is_array($cachedProbe) && is_string($cachedProbe['videoCodec'] ?? null))
-            ? $cachedProbe['videoCodec']
-            : null;
+        $videoCodec = $resourceService->resolveCachedVideoCodec(
+            $probeKey,
+            fn (): ?array => $this->probeFromStreamHeader($file)
+        );
 
         $sessionService = $this->sessionService;
         if ($sessionToken !== '') {
@@ -378,7 +377,7 @@ class StreamController extends Controller
         $cache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
         $cacheKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $file->getSize(), $file->getMTime());
         $cached = $cache?->get($cacheKey);
-        if (is_array($cached) && isset($cached['duration'])) {
+        if (is_array($cached) && isset($cached['duration']) && array_key_exists('videoCodec', $cached)) {
             return $cached;
         }
 

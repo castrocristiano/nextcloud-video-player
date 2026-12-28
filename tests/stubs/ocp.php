@@ -373,6 +373,15 @@ namespace OCP\User\Events {
     }
 }
 
+namespace OCP\AppFramework\Utility {
+    if (!interface_exists(ITimeFactory::class)) {
+        interface ITimeFactory
+        {
+            public function getTime(): int;
+        }
+    }
+}
+
 namespace OCP\BackgroundJob {
     if (!interface_exists(IJob::class)) {
         interface IJob
@@ -385,7 +394,7 @@ namespace OCP\BackgroundJob {
         {
             protected int $interval = 0;
 
-            public function __construct(mixed $time = null)
+            public function __construct(\OCP\AppFramework\Utility\ITimeFactory $time)
             {
             }
 
