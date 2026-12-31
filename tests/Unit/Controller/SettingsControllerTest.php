@@ -108,9 +108,18 @@ class SettingsControllerTest extends TestCase
         $this->assertTrue($data['ffmpegEnabled']);
         $this->assertSame(240, $data['sessionTtlSeconds']);
         $this->assertSame(3, $data['maxConcurrentSessions']);
+        $this->assertSame(2, $data['ffmpegThreads']);
+        $this->assertSame(2, $data['maxConcurrentTranscodes']);
+        $this->assertSame(512, $data['transcodeCacheMaxMb']);
+        $this->assertTrue($data['ffmpegLowPriority']);
 
         $getResp = $controller->getSettings();
         $this->assertSame(Http::STATUS_OK, $getResp->getStatus());
+        $getData = $getResp->getData();
+        $this->assertArrayHasKey('ffmpegThreads', $getData);
+        $this->assertArrayHasKey('maxConcurrentTranscodes', $getData);
+        $this->assertArrayHasKey('transcodeCacheMaxMb', $getData);
+        $this->assertArrayHasKey('ffmpegLowPriority', $getData);
 
         $urlGen = $this->createMock(IURLGenerator::class);
         $urlGen->method('imagePath')->willReturn('/img/app.svg');

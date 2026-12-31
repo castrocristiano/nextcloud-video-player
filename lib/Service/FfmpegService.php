@@ -13,10 +13,10 @@ class FfmpegService
     private const FFPROBE_ARG_PRINT_FORMAT = '-print_format';
     private const FFPROBE_ARG_SHOW_FORMAT = '-show_format';
     private const FFPROBE_ARG_SHOW_STREAMS = '-show_streams';
-
     /** @var null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} */
     private $commandRunner;
     private LoopbackRangeProxy $loopbackProxy;
+    private TranscodeResourceService $resourceService;
 
     /**
      * @param null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} $commandRunner
@@ -25,10 +25,17 @@ class FfmpegService
         private IConfig $config,
         ?callable $commandRunner = null,
         ?ICacheFactory $cacheFactory = null,
-        ?LoopbackRangeProxy $loopbackProxy = null
+        ?LoopbackRangeProxy $loopbackProxy = null,
+        ?TranscodeResourceService $resourceService = null
     ) {
         $this->commandRunner = $commandRunner;
         $this->loopbackProxy = $loopbackProxy ?? new LoopbackRangeProxy($cacheFactory);
+        $this->resourceService = $resourceService ?? new TranscodeResourceService($config, $cacheFactory);
+    }
+
+    public function getResourceService(): TranscodeResourceService
+    {
+        return $this->resourceService;
     }
 
     public function isTranscodingEnabled(): bool
@@ -259,6 +266,11 @@ class FfmpegService
             array_push($cmd, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p');
         }
 
+        $threads = $this->resourceService->getFfmpegThreads();
+        if ($threads > 0) {
+            array_push($cmd, '-threads', (string) $threads);
+        }
+
         array_push(
             $cmd,
             '-c:a',
@@ -274,7 +286,7 @@ class FfmpegService
             'pipe:1'
         );
 
-        return $cmd;
+        return $this->resourceService->wrapWithLowPriority($cmd);
     }
 
     /**
@@ -333,7 +345,7 @@ class FfmpegService
 
         $completed = false;
         try {
-            $completed = $this->pumpPipeTranscode($inputStream, $pipes, $writer);
+            $completed = $this->pumpPipeTranscode($inputStream, $pipes, $writer, $shouldAbort);
         } finally {
             foreach ([0, 1, 2] as $idx) {
                 if (isset($pipes[$idx]) && is_resource($pipes[$idx])) {
@@ -355,13 +367,15 @@ class FfmpegService
      * @param resource $inputStream
      * @param array<int, resource> $pipes
      * @param callable(string): void $writer
+     * @param null|callable(): bool $shouldAbort
      */
-    private function pumpPipeTranscode($inputStream, array $pipes, callable $writer): bool
+    private function pumpPipeTranscode($inputStream, array $pipes, callable $writer, ?callable $shouldAbort = null): bool
     {
         $inBuf = '';
         $eofIn = false;
+        $lastAbortCheck = microtime(true);
 
-        while (connection_aborted() === 0) {
+        while (connection_aborted() === 0 && !$this->shouldAbortPipe($shouldAbort, $lastAbortCheck)) {
             [$inBuf, $eofIn] = $this->readNextInputBuffer($inputStream, $inBuf, $eofIn, $pipes[0]);
 
             $readPipes = $this->collectOpenReadPipes($pipes);
@@ -379,6 +393,19 @@ class FfmpegService
             $this->drainFfmpegStdoutAndStderr($pipes, $readPipes, $writer);
         }
         return false;
+    }
+
+    private function shouldAbortPipe(?callable $shouldAbort, float &$lastAbortCheck): bool
+    {
+        if ($shouldAbort === null) {
+            return false;
+        }
+        $now = microtime(true);
+        if (($now - $lastAbortCheck) < 0.5) {
+            return false;
+        }
+        $lastAbortCheck = $now;
+        return (bool) $shouldAbort();
     }
 
     /**

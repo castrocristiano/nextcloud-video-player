@@ -105,36 +105,37 @@ class StreamController extends Controller
         $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
         $transcodeKey = hash('sha256', $cachePrefix . '|' . (int) round($startSeconds));
         $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
+        $resourceService = $this->ffmpegService->getResourceService();
+        $cacheMaxMb = $resourceService->getTranscodeCacheMaxMb();
 
-        $cachedResponse = $this->tryCachedTranscodeResponse($cachedMp4);
-        if ($cachedResponse !== null) {
-            return $cachedResponse;
+        $response = $cacheMaxMb > 0 ? $this->tryCachedTranscodeResponse($cachedMp4) : null;
+        if ($response !== null) {
+            return $response;
         }
 
-        $probeCache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
-        $probeKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
-        $cachedProbe = $probeCache?->get($probeKey);
-        if ($probeCache !== null && is_array($cachedProbe) && !array_key_exists('videoCodec', $cachedProbe)) {
-            $probed = $this->probeFromStreamHeader($file);
-            if ($probed !== null) {
-                $cachedProbe = $probed;
-                $probeCache->set($probeKey, $probed, 86400);
-            }
-        }
-        $videoCodec = (is_array($cachedProbe) && is_string($cachedProbe['videoCodec'] ?? null))
-            ? $cachedProbe['videoCodec']
-            : null;
-
-        $stream = $file->fopen('r');
+        $requestId = bin2hex(random_bytes(8));
+        $slotAcquired = $resourceService->acquireTranscodeSlot($requestId);
+        $stream = $slotAcquired ? $file->fopen('r') : false;
         if (!is_resource($stream)) {
-            return $this->errorResponse($this->l10n->t('Unable to open video file stream'), Http::STATUS_INTERNAL_SERVER_ERROR);
+            if ($slotAcquired) {
+                $resourceService->releaseTranscodeSlot($requestId);
+            }
+            $message = $slotAcquired ? 'Unable to open video file stream' : 'Concurrent transcoding limit reached';
+            $status = $slotAcquired ? Http::STATUS_INTERNAL_SERVER_ERROR : Http::STATUS_TOO_MANY_REQUESTS;
+            return $this->errorResponse($this->l10n->t($message), $status);
         }
+
+        $probeKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
+        $videoCodec = $resourceService->resolveCachedVideoCodec(
+            $probeKey,
+            fn (): ?array => $this->probeFromStreamHeader($file)
+        );
 
         $sessionService = $this->sessionService;
-        $requestId = $sessionToken !== '' ? bin2hex(random_bytes(8)) : '';
         if ($sessionToken !== '') {
             $sessionService->registerActiveStream($sessionToken, $requestId);
         }
+
         return $this->createTranscodedCallbackResponse(
             $stream,
             $file,
@@ -144,7 +145,9 @@ class StreamController extends Controller
                 'cachePrefix' => $cachePrefix,
                 'cacheDir' => $cacheDir,
                 'cachedMp4' => $cachedMp4,
+                'cacheMaxBytes' => $cacheMaxMb * 1024 * 1024,
                 'videoCodec' => $videoCodec,
+                'requestId' => $requestId,
                 'shouldAbort' => $sessionToken !== ''
                     ? static fn (): bool => $sessionService->shouldAbortStream($sessionToken, $requestId)
                     : null,
@@ -154,7 +157,7 @@ class StreamController extends Controller
 
     /**
      * @param resource $stream
-     * @param array{startSeconds: float, fileSize: int, cachePrefix: string, cacheDir: string, cachedMp4: string, videoCodec: ?string, shouldAbort: ?callable(): bool} $options
+     * @param array{startSeconds: float, fileSize: int, cachePrefix: string, cacheDir: string, cachedMp4: string, cacheMaxBytes: int, videoCodec: ?string, requestId: string, shouldAbort: ?callable(): bool} $options
      */
     private function createTranscodedCallbackResponse(
         $stream,
@@ -171,7 +174,9 @@ class StreamController extends Controller
             $options['cacheDir'],
             $options['cachedMp4'],
             $file,
+            $options['cacheMaxBytes'],
             $options['videoCodec'],
+            $options['requestId'],
             $options['shouldAbort']
         ) extends Response implements ICallbackResponse {
             private bool $writeFailed = false;
@@ -191,7 +196,9 @@ class StreamController extends Controller
                 private string $cacheDir,
                 private string $cachedMp4,
                 private \OCP\Files\File $file,
+                private int $cacheMaxBytes = 536870912,
                 private ?string $videoCodec = null,
+                private string $requestId = '',
                 ?callable $shouldAbort = null
             ) {
                 $this->shouldAbort = $shouldAbort;
@@ -204,36 +211,56 @@ class StreamController extends Controller
             public function callback(IOutput $output): void
             {
                 @set_time_limit(0);
-                [$partMp4, $partHandle] = $this->openPartCacheFile();
+                [$partMp4, $partHandle] = $this->cacheMaxBytes > 0 ? $this->openPartCacheFile() : ['', false];
                 $this->writeFailed = false;
+                $transcodeSucceeded = false;
 
                 $file = $this->file;
-                $transcodeSucceeded = $this->ffmpegService->transcodeStreamToCallback(
-                    $this->stream,
-                    $this->startSeconds,
-                    function (string $chunk) use ($output, $partHandle): void {
-                        if (is_resource($partHandle) && !$this->writeFailed && @fwrite($partHandle, $chunk) === false) {
-                            $this->writeFailed = true;
-                        }
-                        $output->setOutput($chunk);
-                        if (ob_get_level() > 0) {
-                            @ob_flush();
-                        }
-                        @flush();
-                    },
-                    $this->fileSize,
-                    $this->cachePrefix,
-                    static fn () => $file->fopen('r'),
-                    [
-                        'videoCodec' => $this->videoCodec,
-                        'shouldAbort' => $this->shouldAbort,
-                    ]
-                );
+                try {
+                    $transcodeSucceeded = $this->ffmpegService->transcodeStreamToCallback(
+                        $this->stream,
+                        $this->startSeconds,
+                        fn (string $chunk) => $this->emitChunk($output, $partHandle, $chunk),
+                        $this->fileSize,
+                        $this->cachePrefix,
+                        static fn () => $file->fopen('r'),
+                        [
+                            'videoCodec' => $this->videoCodec,
+                            'shouldAbort' => $this->shouldAbort,
+                        ]
+                    );
+                } finally {
+                    $this->cleanupAfterTranscode($partMp4, $partHandle, $transcodeSucceeded);
+                }
+            }
 
+            /**
+             * @param resource|false $partHandle
+             */
+            private function emitChunk(IOutput $output, $partHandle, string $chunk): void
+            {
+                if (is_resource($partHandle) && !$this->writeFailed && @fwrite($partHandle, $chunk) === false) {
+                    $this->writeFailed = true;
+                }
+                $output->setOutput($chunk);
+                if (ob_get_level() > 0) {
+                    @ob_flush();
+                }
+                @flush();
+            }
+
+            /**
+             * @param resource|false $partHandle
+             */
+            private function cleanupAfterTranscode(string $partMp4, $partHandle, bool $transcodeSucceeded): void
+            {
+                $this->ffmpegService->getResourceService()->releaseTranscodeSlot($this->requestId);
                 if (is_resource($partHandle)) {
                     @fclose($partHandle);
                 }
-                $this->finalizeCachedPartFile($partMp4, $transcodeSucceeded);
+                if ($partMp4 !== '') {
+                    $this->finalizeCachedPartFile($partMp4, $transcodeSucceeded);
+                }
             }
 
             /**
@@ -250,18 +277,13 @@ class StreamController extends Controller
 
             private function finalizeCachedPartFile(string $partMp4, bool $transcodeSucceeded): void
             {
-                $isComplete = $transcodeSucceeded
-                    && !$this->writeFailed
-                    && connection_aborted() === 0
-                    && is_file($partMp4)
-                    && ((int) @filesize($partMp4)) > 0
-                    && StreamController::hasMediaFragmentAtom($partMp4);
-                if ($isComplete) {
-                    @rename($partMp4, $this->cachedMp4);
-                    StreamController::pruneTranscodeCache($this->cacheDir);
-                } elseif (is_file($partMp4)) {
-                    @unlink($partMp4);
-                }
+                $this->ffmpegService->getResourceService()->finalizeCachedPart(
+                    $partMp4,
+                    $this->cachedMp4,
+                    $this->cacheDir,
+                    $this->cacheMaxBytes,
+                    $transcodeSucceeded && !$this->writeFailed
+                );
             }
         };
     }
@@ -361,7 +383,17 @@ class StreamController extends Controller
 
         $info = $this->probeFromStreamHeader($file);
         if ($info === null) {
-            $info = $this->ffmpegService->probeLocalFile($file->getInternalPath());
+            $internalPath = $file->getInternalPath();
+            if ($internalPath !== '' && !str_contains($internalPath, '://')) {
+                $info = $this->ffmpegService->probeLocalFile($internalPath);
+            } else {
+                $info = [
+                    'duration' => 0.0,
+                    'videoCodec' => null,
+                    'audioCodec' => null,
+                    'canTranscode' => true,
+                ];
+            }
         }
         $cache?->set($cacheKey, $info, 86400);
         return $info;

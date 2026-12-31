@@ -619,4 +619,132 @@ class StreamAndPageControllerTest extends TestCase
         $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->probe('rk1')->getStatus());
         $this->assertSame(Http::STATUS_UNAUTHORIZED, $anonCtrl->thumbnail('rk1')->getStatus());
     }
+
+    public function testStreamTranscodeReturns429WhenLimitReachedAndSkipsDiskCacheWhenZero(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null): mixed => match ($k) {
+            'path' => '/movie.avi',
+            'sessionToken' => 'tok-1',
+            'transcode' => '1',
+            default => $d,
+        });
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn([]);
+        $file = $this->createMock(File::class);
+        $file->method('getName')->willReturn('movie.avi');
+        $file->method('getSize')->willReturn(100);
+        $file->method('getMTime')->willReturn(1700000000);
+        $file->method('fopen')->willReturnCallback(static function () {
+            $h = fopen('php://memory', 'r+');
+            fwrite($h, 'RAW');
+            rewind($h);
+            return $h;
+        });
+
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')->willReturn(['file' => $file, 'relativePath' => '/movie.avi']);
+
+        $catalogService = $this->createMock(VideoCatalogService::class);
+        $catalogService->method('isSupportedVideoFilename')->willReturn(true);
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $store = ['active_transcodes' => ['existing-slot' => time() + 120]];
+        $cache = $this->createMock(\OCP\ICache::class);
+        $cache->method('get')->willReturnCallback(static fn (string $k): mixed => $store[$k] ?? null);
+        $cache->method('set')->willReturnCallback(static function (string $k, mixed $v) use (&$store): bool {
+            $store[$k] = $v;
+            return true;
+        });
+        $cacheFactory = $this->createMock(ICacheFactory::class);
+        $cacheFactory->method('createDistributed')->willReturn($cache);
+
+        $configLimit = $this->createMock(\OCP\IConfig::class);
+        $configLimit->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => match ($k) {
+            'ffmpeg_enabled' => '1',
+            'max_concurrent_transcodes' => '1',
+            'transcode_cache_max_mb' => '0',
+            default => $d,
+        });
+
+        $ctrl429 = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $resolver,
+            $catalogService,
+            new MediaStreamService(),
+            new FfmpegService($configLimit, null, $cacheFactory),
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $this->createMock(IPreview::class),
+            $l10n,
+            $cacheFactory
+        );
+
+        $resp429 = $ctrl429->stream('rk1');
+        $this->assertSame(Http::STATUS_TOO_MANY_REQUESTS, $resp429->getStatus());
+    }
+
+    public function testProbeSkipsLocalFileFallbackWhenInternalPathIsEmpty(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null): mixed => $k === 'path' ? '/remote.mkv' : $d);
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('getEffectiveRoots')->willReturn([]);
+        $file = $this->createMock(File::class);
+        $file->method('getSize')->willReturn(100);
+        $file->method('getMTime')->willReturn(1700000000);
+        $file->method('fopen')->willReturn(false);
+        $file->method('getInternalPath')->willReturn('');
+
+        $resolver = $this->createMock(SafeNodeResolver::class);
+        $resolver->method('resolveFileInRoot')->willReturn(['file' => $file, 'relativePath' => '/remote.mkv']);
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $config = $this->createMock(\OCP\IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => $k === 'ffmpeg_enabled' ? '1' : $d);
+
+        $ctrl = new StreamController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $resolver,
+            $this->createMock(VideoCatalogService::class),
+            new MediaStreamService(),
+            new FfmpegService($config, static function (): array {
+                throw new \RuntimeException('probeLocalFile should not be called for remote files');
+            }),
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $this->createMock(IPreview::class),
+            $l10n,
+            $this->createMock(ICacheFactory::class)
+        );
+
+        $resp = $ctrl->probe('rk1');
+        $this->assertSame(Http::STATUS_OK, $resp->getStatus());
+        $this->assertSame(0.0, $resp->getData()['duration']);
+        $this->assertTrue($resp->getData()['canTranscode']);
+    }
 }

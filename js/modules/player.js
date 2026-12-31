@@ -116,6 +116,7 @@ export class VideoPlayerController {
     this.transcodedStreamStarted = false;
     this.pendingSeekTarget = null;
     this.localSubtitle = null;
+    this.streamSwitchSeq = 0;
     this.autoplayRemaining = AUTOPLAY_COUNTDOWN_SECONDS;
   }
 
@@ -574,6 +575,18 @@ export class VideoPlayerController {
     }
   }
 
+  clearVideoElementSource() {
+    const videoEl = this.dom.videoElement;
+    if (!videoEl) {
+      return;
+    }
+    videoEl.pause();
+    videoEl.removeAttribute("src");
+    if (typeof videoEl.load === "function") {
+      videoEl.load();
+    }
+  }
+
   async openVideoByIndex(index) {
     const { state } = this;
     const videos = state.videos || [];
@@ -581,8 +594,10 @@ export class VideoPlayerController {
       return;
     }
 
+    const switchSeq = ++this.streamSwitchSeq;
     this.cancelAutoplayCountdown();
     this.cancelPendingSeek();
+    this.clearVideoElementSource();
     this.pendingDirectResume = false;
     this.setLoadingSpinner(true);
     this.applySubtitleScale(state.prefs?.subtitleScale ?? 1.0);
@@ -598,14 +613,15 @@ export class VideoPlayerController {
     let savedProgress = getVideoProgress(state, video);
     if (Number(savedProgress?.duration) > 0) {
       this.applyTotalDuration(Number(savedProgress.duration));
-    }
-
-    if (state.capabilities?.ffmpegEnabled) {
+    } else if (state.capabilities?.ffmpegEnabled) {
       this.probeVideoDuration(video);
     }
 
     const streamMode = useTranscodeImmediately ? "transcode" : "direct";
     const sessionResp = await this.sessionManager.startSession(video, streamMode);
+    if (switchSeq !== this.streamSwitchSeq) {
+      return;
+    }
     savedProgress = sessionResp?.progress || getVideoProgress(state, video) || savedProgress;
     if (Number(savedProgress?.duration) > 0) {
       this.applyTotalDuration(Number(savedProgress.duration));
@@ -670,8 +686,10 @@ export class VideoPlayerController {
 
   async switchToTranscodedStream(video, startOffsetSeconds = 0) {
     const { dom, state } = this;
+    const switchSeq = ++this.streamSwitchSeq;
     this.cancelStallRecovery();
     this.transcodedStreamStarted = false;
+    this.clearVideoElementSource();
     state.isTranscodedStream = true;
     state.transcodeBaseOffset = Math.max(0, Math.floor(Number(startOffsetSeconds) || 0));
     dom.playerErrorBanner?.classList.add("hidden");
@@ -681,6 +699,9 @@ export class VideoPlayerController {
     }
 
     const sessionResp = await this.sessionManager.startSession(video, "transcode");
+    if (switchSeq !== this.streamSwitchSeq) {
+      return;
+    }
     this.sessionManager.startHeartbeatLoop(() => ({
       currentTime:
         (Number(dom.videoElement.currentTime) || 0) +
@@ -1340,6 +1361,7 @@ export class VideoPlayerController {
   }
 
   async closePlayer() {
+    this.streamSwitchSeq += 1;
     this.cancelAutoplayCountdown();
     this.cancelPendingSeek();
     this.cancelStallRecovery();
@@ -1351,10 +1373,7 @@ export class VideoPlayerController {
       (state.transcodeBaseOffset || 0);
     const dur = state.totalDuration || Number(dom.videoElement?.duration) || 0;
 
-    if (dom.videoElement) {
-      dom.videoElement.pause();
-      dom.videoElement.removeAttribute("src");
-    }
+    this.clearVideoElementSource();
     this.renderSubtitleOverlayText("");
     dom.playerModal?.classList.add("hidden");
 

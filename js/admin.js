@@ -72,6 +72,10 @@
     const ffmpegCheckbox = document.getElementById("ncvpFfmpegEnabled");
     const ffmpegPathInput = document.getElementById("ncvpFfmpegPath");
     const ffprobePathInput = document.getElementById("ncvpFfprobePath");
+    const ffmpegThreadsInput = document.getElementById("ncvpFfmpegThreads");
+    const maxConcurrentTranscodesInput = document.getElementById("ncvpMaxConcurrentTranscodes");
+    const transcodeCacheMaxMbInput = document.getElementById("ncvpTranscodeCacheMaxMb");
+    const ffmpegLowPriorityCheckbox = document.getElementById("ncvpFfmpegLowPriority");
     const sessionTtlInput = document.getElementById("ncvpSessionTtl");
     const maxConcurrentInput = document.getElementById("ncvpMaxConcurrent");
     const statusEl = document.getElementById("ncvpAdminStatus");
@@ -98,6 +102,10 @@
             ffmpegEnabled: Boolean(ffmpegCheckbox?.checked),
             ffmpegPath: ffmpegPathInput?.value || "ffmpeg",
             ffprobePath: ffprobePathInput?.value || "ffprobe",
+            ffmpegThreads: Number(ffmpegThreadsInput?.value ?? 2),
+            maxConcurrentTranscodes: Number(maxConcurrentTranscodesInput?.value ?? 2),
+            transcodeCacheMaxMb: Number(transcodeCacheMaxMbInput?.value ?? 512),
+            ffmpegLowPriority: Boolean(ffmpegLowPriorityCheckbox?.checked ?? true),
             sessionTtlSeconds: Number(sessionTtlInput?.value) || 180,
             maxConcurrentSessions: Number(maxConcurrentInput?.value) || 0,
           }),

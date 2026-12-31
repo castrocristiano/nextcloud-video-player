@@ -249,4 +249,111 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
             @unlink($fakeLoopFfmpeg);
         }
     }
+
+    public function testStreamRangeSliceStopsWhenShouldAbortReturnsTrue(): void
+    {
+        $service = new MediaStreamService();
+        $mem = fopen('php://memory', 'r+');
+        $this->assertIsResource($mem);
+        fwrite($mem, str_repeat('A', 200000));
+        rewind($mem);
+
+        $calls = 0;
+        $aborted = false;
+        $collected = '';
+        $service->streamRangeSlice($mem, 0, 200000, static function (string $chunk) use (&$collected, &$calls, &$aborted): void {
+            $calls++;
+            $aborted = true;
+            $collected .= $chunk;
+        }, static function () use (&$aborted): bool {
+            return $aborted;
+        });
+
+        $this->assertSame(1, $calls);
+        $this->assertSame(MediaStreamService::CHUNK_SIZE, strlen($collected));
+    }
+
+    public function testFfmpegResourceLimitsThreadsPriorityAndSlotConcurrency(): void
+    {
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => match ($k) {
+            'ffmpeg_enabled' => '1',
+            'ffmpeg_threads' => '3',
+            'max_concurrent_transcodes' => '1',
+            'transcode_cache_max_mb' => '256',
+            'ffmpeg_low_priority' => '0',
+            default => $d,
+        });
+
+        /** @var array<string, mixed> $store */
+        $store = [];
+        $cache = $this->createMock(\OCP\ICache::class);
+        $cache->method('get')->willReturnCallback(static function (string $k) use (&$store): mixed {
+            return $store[$k] ?? null;
+        });
+        $cache->method('set')->willReturnCallback(static function (string $k, mixed $v) use (&$store): bool {
+            $store[$k] = $v;
+            return true;
+        });
+        $cacheFactory = $this->createMock(\OCP\ICacheFactory::class);
+        $cacheFactory->method('createDistributed')->willReturn($cache);
+
+        $ffmpeg = new FfmpegService($config, null, $cacheFactory);
+        $resSvc = $ffmpeg->getResourceService();
+        $this->assertSame(3, $resSvc->getFfmpegThreads());
+        $this->assertSame(1, $resSvc->getMaxConcurrentTranscodes());
+        $this->assertSame(256, $resSvc->getTranscodeCacheMaxMb());
+        $this->assertFalse($resSvc->isLowPriorityEnabled());
+
+        $cmd = $ffmpeg->buildTranscodeCommand('/tmp/video.mkv', 0.0, 'hevc');
+        $threadsIdx = array_search('-threads', $cmd, true);
+        $this->assertIsInt($threadsIdx);
+        $this->assertSame('3', $cmd[$threadsIdx + 1]);
+
+        $this->assertTrue($resSvc->acquireTranscodeSlot('req-1'));
+        $this->assertFalse($resSvc->acquireTranscodeSlot('req-2'));
+        $resSvc->releaseTranscodeSlot('req-1');
+        $this->assertTrue($resSvc->acquireTranscodeSlot('req-2'));
+    }
+
+    public function testPipeTranscodeAbortsWhenShouldAbortBecomesTrue(): void
+    {
+        $fakeFfmpeg = sys_get_temp_dir() . '/ncvp_fake_slow_' . bin2hex(random_bytes(4)) . '.sh';
+        file_put_contents($fakeFfmpeg, "#!/bin/sh\nsleep 2\nprintf 'LATE'\n");
+        chmod($fakeFfmpeg, 0755);
+
+        try {
+            $config = $this->createMock(IConfig::class);
+            $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => match ($k) {
+                'ffmpeg_enabled' => '1',
+                'ffmpeg_path' => $fakeFfmpeg,
+                'ffmpeg_low_priority' => '0',
+                default => $d,
+            });
+
+            $svc = new FfmpegService($config);
+            $pipeIn = fopen('php://memory', 'r+');
+            $this->assertIsResource($pipeIn);
+            fwrite($pipeIn, 'INPUT');
+            rewind($pipeIn);
+
+            $out = '';
+            $completed = $svc->transcodeStreamToCallback(
+                $pipeIn,
+                0.0,
+                static function (string $c) use (&$out): void {
+                    $out .= $c;
+                },
+                null,
+                null,
+                null,
+                ['shouldAbort' => static fn (): bool => true]
+            );
+
+            $this->assertFalse($completed);
+            $this->assertSame('', $out);
+        } finally {
+            @unlink($fakeFfmpeg);
+        }
+    }
 }

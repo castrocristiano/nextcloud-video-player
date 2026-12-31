@@ -8,6 +8,10 @@ $globalFolders = isset($_['globalFolders']) && is_array($_['globalFolders']) ? $
 $ffmpegEnabled = !empty($_['ffmpegEnabled']);
 $ffmpegPath = isset($_['ffmpegPath']) ? (string) $_['ffmpegPath'] : 'ffmpeg';
 $ffprobePath = isset($_['ffprobePath']) ? (string) $_['ffprobePath'] : 'ffprobe';
+$ffmpegThreads = isset($_['ffmpegThreads']) ? (int) $_['ffmpegThreads'] : 2;
+$maxConcurrentTranscodes = isset($_['maxConcurrentTranscodes']) ? (int) $_['maxConcurrentTranscodes'] : 2;
+$transcodeCacheMaxMb = isset($_['transcodeCacheMaxMb']) ? (int) $_['transcodeCacheMaxMb'] : 512;
+$ffmpegLowPriority = !isset($_['ffmpegLowPriority']) || !empty($_['ffmpegLowPriority']);
 $sessionTtl = isset($_['sessionTtlSeconds']) ? (int) $_['sessionTtlSeconds'] : 180;
 $maxConcurrent = isset($_['maxConcurrentSessions']) ? (int) $_['maxConcurrentSessions'] : 0;
 ?>
@@ -53,6 +57,30 @@ $maxConcurrent = isset($_['maxConcurrentSessions']) ? (int) $_['maxConcurrentSes
             <div class="ncvp-admin-field">
                 <label for="ncvpFfprobePath"><?php p($l->t('FFprobe binary path')); ?></label>
                 <input type="text" id="ncvpFfprobePath" value="<?php p($ffprobePath); ?>" />
+            </div>
+        </div>
+
+        <div class="ncvp-admin-grid">
+            <div class="ncvp-admin-field">
+                <label for="ncvpFfmpegThreads"><?php p($l->t('FFmpeg CPU threads (0 = auto)')); ?></label>
+                <input type="number" id="ncvpFfmpegThreads" min="0" max="16" value="<?php p((string) $ffmpegThreads); ?>" />
+            </div>
+            <div class="ncvp-admin-field">
+                <label for="ncvpMaxConcurrentTranscodes"><?php p($l->t('Max concurrent transcodes (0 = unlimited)')); ?></label>
+                <input type="number" id="ncvpMaxConcurrentTranscodes" min="0" max="32" value="<?php p((string) $maxConcurrentTranscodes); ?>" />
+            </div>
+        </div>
+
+        <div class="ncvp-admin-grid">
+            <div class="ncvp-admin-field">
+                <label for="ncvpTranscodeCacheMaxMb"><?php p($l->t('Transcode temp disk cache limit in MB (0 = disabled)')); ?></label>
+                <input type="number" id="ncvpTranscodeCacheMaxMb" min="0" max="10240" value="<?php p((string) $transcodeCacheMaxMb); ?>" />
+            </div>
+            <div class="ncvp-admin-field">
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpFfmpegLowPriority" <?php if ($ffmpegLowPriority): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Run FFmpeg with reduced CPU/I/O priority (nice/ionice)')); ?></span>
+                </label>
             </div>
         </div>
 
