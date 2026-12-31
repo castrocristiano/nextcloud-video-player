@@ -78,3 +78,16 @@ The system SHALL persist each user's last accessed library root ID, last relativ
 - **GIVEN** um usuário autenticado envia uma atualização para `/api/v1/preferences` com `subtitleScale` fora do intervalo permitido ou `lastFolderPath` contendo caracteres de path traversal (`..` ou `\0`)
 - **WHEN** o backend valida a requisição
 - **THEN** o servidor normaliza/limita `subtitleScale` para o intervalo válido (`0.75`–`2.0`), rejeita ou sanitiza caminhos inválidos e nunca grava nada fora da tabela do próprio usuário
+
+### Requirement: Atomic session transition on seek and stream mode switch
+The system SHALL transition playback sessions cleanly when seeking in transcoded streams or switching stream modes, ensuring the previous stream is signaled to abort before or as the new session token becomes active without triggering spurious `403` or `429` errors.
+
+#### Scenario: Rapid seeking in transcoded video does not trigger 429 or 403
+- **GIVEN** o administrador configurou `max_concurrent_sessions = 1` e o usuário está assistindo a um vídeo transcodificado
+- **WHEN** o usuário realiza múltiplos saltos (*seeks*) na barra de progresso
+- **THEN** o cliente encerra ou substitui a sessão anterior de forma coordenada antes de abrir o novo stream, mantendo a reprodução funcional sem retornar `429 Too Many Requests` nem `403 Forbidden` ao elemento de vídeo
+
+#### Scenario: Closing player prevents subsequent stream retries with ended token
+- **GIVEN** o usuário fecha o player enquanto uma sessão de streaming estava ativa
+- **WHEN** o elemento de vídeo é limpo no cliente e o endpoint de encerramento é chamado
+- **THEN** o cliente interrompe requisições pendentes do vídeo antes de encerrar a sessão e o backend sinaliza imediatamente o aborto dos streams associados àquele token
