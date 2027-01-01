@@ -7,6 +7,7 @@ namespace OCA\FolderVideoPlayer\Controller;
 use InvalidArgumentException;
 use OCA\FolderVideoPlayer\AppInfo\Application;
 use OCA\FolderVideoPlayer\Service\FolderConfigService;
+use OCA\FolderVideoPlayer\Service\TranscodeResourceService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
@@ -42,7 +43,9 @@ class SettingsController extends Controller
             return $adminCheck;
         }
 
-        return new DataResponse([
+        $policies = (new TranscodeResourceService($this->config))->getPlaybackPolicies();
+
+        return new DataResponse(array_merge([
             'globalFolders' => $this->folderConfigService->getGlobalConfiguredFolders(),
             'ffmpegEnabled' => $this->config->getAppValue(Application::APP_ID, 'ffmpeg_enabled', '0') === '1',
             'ffmpegPath' => $this->config->getAppValue(Application::APP_ID, 'ffmpeg_path', 'ffmpeg'),
@@ -53,7 +56,7 @@ class SettingsController extends Controller
             'ffmpegLowPriority' => $this->config->getAppValue(Application::APP_ID, 'ffmpeg_low_priority', '1') === '1',
             'sessionTtlSeconds' => max(30, (int) $this->config->getAppValue(Application::APP_ID, 'session_ttl_seconds', '180')),
             'maxConcurrentSessions' => max(0, (int) $this->config->getAppValue(Application::APP_ID, 'max_concurrent_sessions', '0')),
-        ]);
+        ], $policies));
     }
 
     public function saveSettings(): DataResponse
@@ -106,7 +109,18 @@ class SettingsController extends Controller
         $this->config->setAppValue(Application::APP_ID, 'session_ttl_seconds', (string) $sessionTtl);
         $this->config->setAppValue(Application::APP_ID, 'max_concurrent_sessions', (string) $maxConcurrent);
 
-        return new DataResponse([
+        $savedPolicies = (new TranscodeResourceService($this->config))->savePlaybackPolicies([
+            'playbackAutoEnabled' => $this->request->getParam('playbackAutoEnabled', true),
+            'playbackAllowDirect' => $this->request->getParam('playbackAllowDirect', true),
+            'playbackAllowRemux' => $this->request->getParam('playbackAllowRemux', true),
+            'playbackAllowClientDecode' => $this->request->getParam('playbackAllowClientDecode', false),
+            'playbackAllowAudioOnly' => $this->request->getParam('playbackAllowAudioOnly', true),
+            'playbackAllowVideoOnly' => $this->request->getParam('playbackAllowVideoOnly', true),
+            'playbackAllowFull' => $this->request->getParam('playbackAllowFull', true),
+            'hwAccelMode' => $this->request->getParam('hwAccelMode', 'none'),
+        ]);
+
+        return new DataResponse(array_merge([
             'globalFolders' => $savedFolders,
             'ffmpegEnabled' => $ffmpegEnabled,
             'ffmpegPath' => $resolvedFfmpegPath,
@@ -117,7 +131,7 @@ class SettingsController extends Controller
             'ffmpegLowPriority' => $ffmpegLowPriority,
             'sessionTtlSeconds' => $sessionTtl,
             'maxConcurrentSessions' => $maxConcurrent,
-        ]);
+        ], $savedPolicies));
     }
 
     private function requireAdminUser(): string|DataResponse

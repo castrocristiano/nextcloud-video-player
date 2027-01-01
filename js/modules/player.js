@@ -1,7 +1,9 @@
 import { apiGet, buildAppUrl } from "./api.js";
+import { detectClientCapabilities } from "./capabilities.js";
 import { formatDuration } from "./formatters.js";
 import { t } from "./i18n.js";
 import { getVideoProgress, recordLocalVideoProgress, savePreferencesToServer } from "./state.js";
+import { selectPlaybackStrategy } from "./strategy.js";
 
 export const FULLSCREEN_HIDE_DELAY_MS = 2500;
 export const AUTOPLAY_COUNTDOWN_SECONDS = 5;
@@ -118,6 +120,10 @@ export class VideoPlayerController {
     this.localSubtitle = null;
     this.streamSwitchSeq = 0;
     this.autoplayRemaining = AUTOPLAY_COUNTDOWN_SECONDS;
+    this.clientCapabilities = null;
+    this.currentProbeInfo = null;
+    this.currentStrategy = null;
+    this.selectedPlaybackMode = "auto";
   }
 
   setLoadingSpinner(visible) {
@@ -419,6 +425,15 @@ export class VideoPlayerController {
     dom.playerDialog?.addEventListener("mousemove", () =>
       this.scheduleFullscreenAutoHide()
     );
+
+    dom.playbackModeSelect?.addEventListener("change", () => {
+      const chosen = dom.playbackModeSelect.value || "auto";
+      this.switchPlaybackMode(chosen);
+    });
+
+    dom.playbackInfoBtn?.addEventListener("click", () => {
+      dom.playbackInfoPanel?.classList.toggle("hidden");
+    });
     document.addEventListener("fullscreenchange", () =>
       this.handleFullscreenChange()
     );
@@ -523,13 +538,16 @@ export class VideoPlayerController {
     );
   }
 
-  buildVideoStreamUrl(video, sessionToken, useTranscodeImmediately, initialStartOffset) {
+  buildVideoStreamUrl(video, sessionToken, useTranscodeImmediately, initialStartOffset, mode = "auto") {
     const streamParams = {
       path: video.relativePath,
       sessionToken,
     };
     if (useTranscodeImmediately) {
       streamParams.transcode = "1";
+      if (mode && mode !== "auto" && mode !== "direct") {
+        streamParams.mode = mode;
+      }
       if (initialStartOffset > 0) {
         streamParams.start = String(initialStartOffset);
       }
@@ -604,11 +622,20 @@ export class VideoPlayerController {
 
     const video = videos[index];
     this.resetPlayerUiForVideo(video, index, videos.length);
+    this.currentProbeInfo = null;
+    this.selectedPlaybackMode = "auto";
+    if (this.dom.playbackModeSelect) {
+      this.dom.playbackModeSelect.value = "auto";
+    }
+    if (!this.clientCapabilities) {
+      this.clientCapabilities = detectClientCapabilities(this.dom.videoElement);
+    }
 
     const useTranscodeImmediately =
       Boolean(state.capabilities?.ffmpegEnabled) &&
       requiresImmediateTranscode(video.name);
     state.isTranscodedStream = useTranscodeImmediately;
+    this.refreshPlaybackStrategyUi(video, null, useTranscodeImmediately ? "full" : "direct");
 
     let savedProgress = getVideoProgress(state, video);
     if (Number(savedProgress?.duration) > 0) {
@@ -674,17 +701,129 @@ export class VideoPlayerController {
       );
       if (
         this.state.currentVideo &&
-        this.state.currentVideo.relativePath === video.relativePath &&
-        Number(info?.duration) > 0
+        this.state.currentVideo.relativePath === video.relativePath
       ) {
-        this.applyTotalDuration(Number(info.duration));
+        this.currentProbeInfo = info || null;
+        if (Number(info?.duration) > 0) {
+          this.applyTotalDuration(Number(info.duration));
+        }
+        this.refreshPlaybackStrategyUi(video, info, this.selectedPlaybackMode);
       }
     } catch {
       // Fallback to loadedmetadata duration
     }
   }
 
-  async switchToTranscodedStream(video, startOffsetSeconds = 0) {
+  refreshPlaybackStrategyUi(video, probeInfo, userMode = "auto") {
+    const { dom, state } = this;
+    const extMatch = /(\.[^.]+)$/.exec(String(video?.name || ""));
+    const extension = extMatch ? extMatch[1].toLowerCase() : "";
+    const strategy = selectPlaybackStrategy({
+      probeInfo,
+      capabilities: this.clientCapabilities || detectClientCapabilities(dom.videoElement),
+      adminPolicies: state.playbackPolicies || null,
+      userMode,
+      ffmpegEnabled: Boolean(state.capabilities?.ffmpegEnabled),
+      extension,
+    });
+    this.currentStrategy = strategy;
+
+    if (dom.playbackModeSelect && Array.isArray(strategy.availableModes)) {
+      const availabilityMap = new Map(
+        strategy.availableModes.map((m) => [m.mode, m])
+      );
+      for (const opt of Array.from(dom.playbackModeSelect.options || [])) {
+        if (opt.value === "auto") {
+          opt.hidden = false;
+          opt.disabled = false;
+          continue;
+        }
+        const meta = availabilityMap.get(opt.value);
+        const visible = Boolean(meta?.allowed && meta?.compatible);
+        opt.hidden = !visible;
+        opt.disabled = !visible;
+      }
+    }
+
+    this.renderPlaybackInfoPanel(video, probeInfo, strategy);
+  }
+
+  formatProcessingLabel(strategy) {
+    if (strategy.processingLocation === "client") {
+      return t("Client-side");
+    }
+    if (strategy.processingLocation === "server") {
+      return strategy.isHardware
+        ? t("Server-side (Hardware)")
+        : t("Server-side (Software)");
+    }
+    return t("Direct Play");
+  }
+
+  renderPlaybackInfoPanel(video, probeInfo, strategy) {
+    const panel = this.dom.playbackInfoPanel;
+    if (!panel) {
+      return;
+    }
+    const vStream = Array.isArray(probeInfo?.videoStreams) ? probeInfo.videoStreams[0] : null;
+    const aStream = Array.isArray(probeInfo?.audioStreams) ? probeInfo.audioStreams[0] : null;
+    const container = probeInfo?.container || (video?.extension || "").replace(/^\./, "").toUpperCase() || "-";
+    const origVideo = probeInfo?.videoCodec || "-";
+    const origAudio = probeInfo?.audioCodec || "-";
+    const resolution =
+      vStream?.width && vStream?.height ? `${vStream.width} × ${vStream.height}` : "-";
+    const audioTrackLabel = aStream
+      ? [aStream.language, aStream.title, aStream.codec].filter(Boolean).join(" / ")
+      : origAudio;
+    const processingLabel = this.formatProcessingLabel(strategy);
+
+    const rows = [
+      [t("Container"), container],
+      [t("Video"), `${origVideo} → ${strategy.outputVideoCodec}`],
+      [t("Audio"), `${origAudio} → ${strategy.outputAudioCodec}`],
+      [t("Resolution"), resolution],
+      [t("Audio track"), audioTrackLabel],
+      [t("Playback mode"), strategy.mode],
+      [t("Processing"), processingLabel],
+    ];
+
+    panel.innerHTML = "";
+    for (const [label, value] of rows) {
+      const item = document.createElement("div");
+      item.className = "ncvp-playback-info-item";
+      const strong = document.createElement("strong");
+      strong.textContent = `${label}:`;
+      item.appendChild(strong);
+      item.appendChild(document.createTextNode(` ${value}`));
+      panel.appendChild(item);
+    }
+  }
+
+  async switchPlaybackMode(newMode) {
+    const video = this.state.currentVideo;
+    if (!video) {
+      return;
+    }
+    this.selectedPlaybackMode = newMode || "auto";
+    const curTime =
+      (Number(this.dom.videoElement?.currentTime) || 0) +
+      (this.state.transcodeBaseOffset || 0);
+    this.refreshPlaybackStrategyUi(video, this.currentProbeInfo, this.selectedPlaybackMode);
+    const chosenMode = this.currentStrategy?.mode || "direct";
+
+    if (chosenMode === "direct") {
+      this.state.isTranscodedStream = false;
+      this.state.transcodeBaseOffset = 0;
+      const sessionResp = await this.sessionManager.startSession(video, "direct");
+      const url = this.buildVideoStreamUrl(video, sessionResp.sessionToken, false, 0, "direct");
+      await this.startPlaybackWithPrefs(video, url, curTime);
+      return;
+    }
+
+    await this.switchToTranscodedStream(video, curTime, chosenMode);
+  }
+
+  async switchToTranscodedStream(video, startOffsetSeconds = 0, mode = "auto") {
     const { dom, state } = this;
     const switchSeq = ++this.streamSwitchSeq;
     this.cancelStallRecovery();
@@ -727,6 +866,7 @@ export class VideoPlayerController {
         path: video.relativePath,
         sessionToken: sessionResp.sessionToken,
         transcode: "1",
+        ...(mode && mode !== "auto" && mode !== "direct" ? { mode } : {}),
         ...(state.transcodeBaseOffset > 0
           ? { start: String(state.transcodeBaseOffset) }
           : {}),

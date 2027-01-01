@@ -14,6 +14,29 @@ use OCP\IConfig;
 class TranscodeResourceService
 {
     private const TRANSCODE_SLOT_TTL = 300;
+    public const HW_ACCEL_MODES = ['none', 'auto', 'qsv', 'vaapi', 'nvenc', 'amf'];
+
+    /** @var array<string, array{key: string, default: string}> */
+    private const PLAYBACK_POLICY_FLAGS = [
+        'playbackAutoEnabled' => ['key' => 'playback_auto_enabled', 'default' => '1'],
+        'playbackAllowDirect' => ['key' => 'playback_allow_direct', 'default' => '1'],
+        'playbackAllowRemux' => ['key' => 'playback_allow_remux', 'default' => '1'],
+        'playbackAllowClientDecode' => ['key' => 'playback_allow_client_decode', 'default' => '0'],
+        'playbackAllowAudioOnly' => ['key' => 'playback_allow_audio_only', 'default' => '1'],
+        'playbackAllowVideoOnly' => ['key' => 'playback_allow_video_only', 'default' => '1'],
+        'playbackAllowFull' => ['key' => 'playback_allow_full', 'default' => '1'],
+    ];
+
+    /** @var array<string, string> */
+    private const MODE_TO_POLICY_KEY = [
+        'auto' => 'playbackAutoEnabled',
+        'direct' => 'playbackAllowDirect',
+        'remux' => 'playbackAllowRemux',
+        'client_decode' => 'playbackAllowClientDecode',
+        'audio_only' => 'playbackAllowAudioOnly',
+        'video_only' => 'playbackAllowVideoOnly',
+        'full' => 'playbackAllowFull',
+    ];
 
     public function __construct(
         private IConfig $config,
@@ -172,5 +195,78 @@ class TranscodeResourceService
             }
         }
         return null;
+    }
+
+    /**
+     * @return array<string, bool|string>
+     */
+    public function getPlaybackPolicies(): array
+    {
+        $policies = [];
+        foreach (self::PLAYBACK_POLICY_FLAGS as $prop => $meta) {
+            $policies[$prop] = $this->config->getAppValue(Application::APP_ID, $meta['key'], $meta['default']) === '1';
+        }
+        $policies['hwAccelMode'] = $this->getHwAccelMode();
+        return $policies;
+    }
+
+    public function getHwAccelMode(): string
+    {
+        $mode = strtolower(trim($this->config->getAppValue(Application::APP_ID, 'hw_accel_mode', 'none')));
+        return in_array($mode, self::HW_ACCEL_MODES, true) ? $mode : 'none';
+    }
+
+    public function isPlaybackModeAllowed(string $mode): bool
+    {
+        $normalized = strtolower(trim($mode));
+        if (!isset(self::MODE_TO_POLICY_KEY[$normalized])) {
+            return false;
+        }
+        $policies = $this->getPlaybackPolicies();
+        return (bool) ($policies[self::MODE_TO_POLICY_KEY[$normalized]] ?? false);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, bool|string>
+     */
+    public function savePlaybackPolicies(array $input): array
+    {
+        $saved = [];
+        foreach (self::PLAYBACK_POLICY_FLAGS as $prop => $meta) {
+            $defaultBool = $meta['default'] === '1';
+            $val = array_key_exists($prop, $input)
+                ? filter_var($input[$prop], FILTER_VALIDATE_BOOLEAN)
+                : $defaultBool;
+            $this->config->setAppValue(Application::APP_ID, $meta['key'], $val ? '1' : '0');
+            $saved[$prop] = $val;
+        }
+        $hwRaw = strtolower(trim((string) ($input['hwAccelMode'] ?? 'none')));
+        $hwMode = in_array($hwRaw, self::HW_ACCEL_MODES, true) ? $hwRaw : 'none';
+        $this->config->setAppValue(Application::APP_ID, 'hw_accel_mode', $hwMode);
+        $saved['hwAccelMode'] = $hwMode;
+        return $saved;
+    }
+
+    /**
+     * @return ?array{message: string, status: int}
+     */
+    public function validateStreamMode(string $mode): ?array
+    {
+        $allowedModes = ['auto', 'direct', 'remux', 'audio_only', 'video_only', 'full'];
+        if (!in_array($mode, $allowedModes, true)) {
+            return ['message' => 'Invalid playback mode', 'status' => 400];
+        }
+        if ($mode !== 'auto' && !$this->isPlaybackModeAllowed($mode)) {
+            return ['message' => 'Playback mode is disabled by administrator', 'status' => 403];
+        }
+        return null;
+    }
+
+    public function shouldUseFfmpegForRequest(string $mode, bool $transcodeRequested, bool $ffmpegEnabled): bool
+    {
+        return $ffmpegEnabled
+            && $mode !== 'direct'
+            && ($transcodeRequested || $mode !== 'auto');
     }
 }

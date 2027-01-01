@@ -701,3 +701,22 @@
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
 }
+
+.ncvp-playback-info {
+  margin-top: 8px;
+  padding: 10px 14px;
+  background: var(--ncvp-surface-alt);
+  border: 1px solid var(--ncvp-border);
+  border-radius: 6px;
+  font-size: 0.85rem;
+  color: var(--ncvp-text);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 6px 16px;
+}
+
+.ncvp-playback-info-item strong {
+  color: var(--ncvp-text-muted);
+  font-weight: 600;
+  margin-right: 4px;
+}

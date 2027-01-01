@@ -356,4 +356,175 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
             @unlink($fakeFfmpeg);
         }
     }
+
+    public function testFfprobeExtractsRichContainerAndMultiStreamMetadata(): void
+    {
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = ''): string => match ($key) {
+            'ffmpeg_enabled' => '1',
+            default => $def,
+        });
+
+        $runner = static fn (array $cmd): array => [
+            'exitCode' => 0,
+            'stdout' => (string) json_encode([
+                'format' => [
+                    'format_name' => 'matroska,webm',
+                    'duration' => '120.5',
+                    'bit_rate' => '4500000',
+                ],
+                'streams' => [
+                    [
+                        'index' => 0,
+                        'codec_type' => 'video',
+                        'codec_name' => 'h264',
+                        'profile' => 'High',
+                        'level' => 41,
+                        'width' => 1920,
+                        'height' => 1080,
+                        'avg_frame_rate' => '24000/1001',
+                        'pix_fmt' => 'yuv420p',
+                    ],
+                    [
+                        'index' => 1,
+                        'codec_type' => 'audio',
+                        'codec_name' => 'dts',
+                        'channels' => 6,
+                        'channel_layout' => '5.1(side)',
+                        'sample_rate' => '48000',
+                        'tags' => ['language' => 'eng', 'title' => 'English DTS'],
+                    ],
+                    [
+                        'index' => 2,
+                        'codec_type' => 'audio',
+                        'codec_name' => 'aac',
+                        'channels' => 2,
+                        'channel_layout' => 'stereo',
+                        'sample_rate' => '48000',
+                        'tags' => ['language' => 'por', 'title' => 'Portuguese'],
+                    ],
+                    [
+                        'index' => 3,
+                        'codec_type' => 'subtitle',
+                        'codec_name' => 'subrip',
+                        'tags' => ['language' => 'por', 'title' => 'PT-BR'],
+                    ],
+                ],
+            ]),
+            'stderr' => '',
+        ];
+
+        $ffmpeg = new FfmpegService($config, $runner);
+        $probed = $ffmpeg->probeLocalFile('/tmp/sample.mkv');
+
+        $this->assertSame('matroska,webm', $probed['container']);
+        $this->assertSame(4500000, $probed['bitrate']);
+        $this->assertSame('h264', $probed['videoCodec']);
+        $this->assertSame('dts', $probed['audioCodec']);
+        $this->assertCount(1, $probed['videoStreams']);
+        $this->assertSame(1920, $probed['videoStreams'][0]['width']);
+        $this->assertSame(1080, $probed['videoStreams'][0]['height']);
+        $this->assertSame(23.98, $probed['videoStreams'][0]['fps']);
+        $this->assertSame('High', $probed['videoStreams'][0]['profile']);
+        $this->assertSame(41, $probed['videoStreams'][0]['level']);
+        $this->assertCount(2, $probed['audioStreams']);
+        $this->assertSame('dts', $probed['audioStreams'][0]['codec']);
+        $this->assertSame(6, $probed['audioStreams'][0]['channels']);
+        $this->assertSame('eng', $probed['audioStreams'][0]['language']);
+        $this->assertSame('aac', $probed['audioStreams'][1]['codec']);
+        $this->assertCount(1, $probed['subtitleStreams']);
+        $this->assertSame('subrip', $probed['subtitleStreams'][0]['codec']);
+    }
+
+    public function testBuildTranscodeCommandSupportsSelectiveModesAndAudioStream(): void
+    {
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $app, string $key, string $def = ''): string => match ($key) {
+            'ffmpeg_enabled' => '1',
+            'ffmpeg_low_priority' => '0',
+            'hw_accel_mode' => 'none',
+            default => $def,
+        });
+
+        $ffmpeg = new FfmpegService($config);
+
+        // Remux: copy video and copy audio, map audio stream 2
+        $remuxCmd = $ffmpeg->buildTranscodeCommand('/tmp/movie.mkv', 0.0, 'h264', 'remux', 2);
+        $this->assertContains('0:2?', $remuxCmd);
+        $this->assertSame('copy', $remuxCmd[array_search('-c:v', $remuxCmd, true) + 1]);
+        $this->assertSame('copy', $remuxCmd[array_search('-c:a', $remuxCmd, true) + 1]);
+        $this->assertNotContains('libx264', $remuxCmd);
+
+        // Audio-only: copy video, transcode audio to aac
+        $audioOnlyCmd = $ffmpeg->buildTranscodeCommand('/tmp/movie.mkv', 0.0, 'hevc', 'audio_only');
+        $this->assertSame('copy', $audioOnlyCmd[array_search('-c:v', $audioOnlyCmd, true) + 1]);
+        $this->assertSame('aac', $audioOnlyCmd[array_search('-c:a', $audioOnlyCmd, true) + 1]);
+
+        // Video-only: transcode video to libx264, copy audio
+        $videoOnlyCmd = $ffmpeg->buildTranscodeCommand('/tmp/movie.avi', 0.0, 'mpeg4', 'video_only');
+        $this->assertSame('libx264', $videoOnlyCmd[array_search('-c:v', $videoOnlyCmd, true) + 1]);
+        $this->assertSame('copy', $videoOnlyCmd[array_search('-c:a', $videoOnlyCmd, true) + 1]);
+
+        // Full: transcode both video and audio
+        $fullCmd = $ffmpeg->buildTranscodeCommand('/tmp/movie.avi', 0.0, 'h264', 'full');
+        $this->assertSame('libx264', $fullCmd[array_search('-c:v', $fullCmd, true) + 1]);
+        $this->assertSame('aac', $fullCmd[array_search('-c:a', $fullCmd, true) + 1]);
+    }
+
+    public function testHardwareAccelerationFallbackToSoftwareLogsWarning(): void
+    {
+        $fakeFfmpeg = sys_get_temp_dir() . '/ncvp_fake_hw_fallback_' . bin2hex(random_bytes(4)) . '.sh';
+        file_put_contents(
+            $fakeFfmpeg,
+            "#!/bin/sh\n"
+            . "case \"\$*\" in\n"
+            . "  *h264_nvenc*) exit 1 ;;\n"
+            . "  *) printf 'SW_MP4'; exit 0 ;;\n"
+            . "esac\n"
+        );
+        chmod($fakeFfmpeg, 0755);
+
+        try {
+            $config = $this->createMock(IConfig::class);
+            $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => match ($k) {
+                'ffmpeg_enabled' => '1',
+                'ffmpeg_path' => $fakeFfmpeg,
+                'ffmpeg_low_priority' => '0',
+                'hw_accel_mode' => 'nvenc',
+                default => $d,
+            });
+
+            $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+            $logger->expects($this->once())
+                ->method('warning')
+                ->with($this->stringContains('Hardware acceleration'), $this->arrayHasKey('hwMode'));
+
+            $svc = new FfmpegService($config, null, null, null, null, $logger);
+            $openStream = static function () {
+                $s = fopen('php://memory', 'r+');
+                assert(is_resource($s));
+                fwrite($s, 'DATA');
+                rewind($s);
+                return $s;
+            };
+
+            $out = '';
+            $ok = $svc->transcodeStreamToCallback(
+                $openStream(),
+                0.0,
+                static function (string $c) use (&$out): void {
+                    $out .= $c;
+                },
+                null,
+                null,
+                $openStream,
+                ['mode' => 'full']
+            );
+
+            $this->assertTrue($ok);
+            $this->assertSame('SW_MP4', $out);
+        } finally {
+            @unlink($fakeFfmpeg);
+        }
+    }
 }

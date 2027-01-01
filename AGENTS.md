@@ -20,7 +20,8 @@ Este repositório utiliza **OpenSpec** (`openspec/`) com skills configuradas par
 3. **Implementar mudança**: `/openspec-apply-change` — executa as tarefas aprovadas em `tasks.md`.
 4. **Arquivar mudança**: `/openspec-archive-change` — consolida os delta specs em `openspec/specs/` e arquiva a mudança concluída.
 
-## Gitflow e Qualidade (Padrão `contas`)
+## Gitflow e Qualidade
 - Branches de trabalho: `feature/*` ou `phase/*` criadas a partir de `develop`; `hotfix/*` criadas a partir de `main`.
 - Todo push dispara a esteira `.github/workflows/ci.yml`: validação OpenSpec, lint/análise estática (PHP + JS), testes unitários com cobertura, Quality Gate no SonarQube, abertura automática de PR (`feature/*` → `develop` → `main`) e geração automática de GitHub Release com pacote `.tar.gz` ao fazer merge na `main`.
 - **Somente-Leitura Estrito**: Nenhuma funcionalidade pode criar, alterar ou excluir arquivos nas pastas de mídia configuradas.
+- **Atualização de Changelog**: Ao final de toda alteração ou implementação, atualizar o `CHANGELOG.md` com todas as alterações realizadas.

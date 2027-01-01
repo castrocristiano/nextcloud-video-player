@@ -7,16 +7,19 @@ namespace OCA\FolderVideoPlayer\Service;
 use OCA\FolderVideoPlayer\AppInfo\Application;
 use OCP\ICacheFactory;
 use OCP\IConfig;
+use Psr\Log\LoggerInterface;
 
 class FfmpegService
 {
-    private const FFPROBE_ARG_PRINT_FORMAT = '-print_format';
-    private const FFPROBE_ARG_SHOW_FORMAT = '-show_format';
-    private const FFPROBE_ARG_SHOW_STREAMS = '-show_streams';
+    public const STREAM_MODES = FfmpegCommandBuilder::STREAM_MODES;
+
     /** @var null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} */
     private $commandRunner;
     private LoopbackRangeProxy $loopbackProxy;
     private TranscodeResourceService $resourceService;
+    private FfmpegCommandBuilder $commandBuilder;
+    private FfprobeMetadataParser $metadataParser;
+    private ?LoggerInterface $logger;
 
     /**
      * @param null|callable(list<string>): array{exitCode: int, stdout: string, stderr: string} $commandRunner
@@ -26,11 +29,15 @@ class FfmpegService
         ?callable $commandRunner = null,
         ?ICacheFactory $cacheFactory = null,
         ?LoopbackRangeProxy $loopbackProxy = null,
-        ?TranscodeResourceService $resourceService = null
+        ?TranscodeResourceService $resourceService = null,
+        ?LoggerInterface $logger = null
     ) {
         $this->commandRunner = $commandRunner;
         $this->loopbackProxy = $loopbackProxy ?? new LoopbackRangeProxy($cacheFactory);
         $this->resourceService = $resourceService ?? new TranscodeResourceService($config, $cacheFactory);
+        $this->commandBuilder = new FfmpegCommandBuilder($this->resourceService);
+        $this->metadataParser = new FfprobeMetadataParser();
+        $this->logger = $logger;
     }
 
     public function getResourceService(): TranscodeResourceService
@@ -58,7 +65,7 @@ class FfmpegService
     /**
      * Probes video duration and stream codecs via ffprobe when enabled.
      *
-     * @return array{duration: float, videoCodec: ?string, audioCodec: ?string, canTranscode: bool}
+     * @return array<string, mixed>
      */
     public function probeLocalFile(string $localFilePath): array
     {
@@ -80,7 +87,7 @@ class FfmpegService
      * Probes video duration and stream codecs by reading only the initial header bytes from a PHP stream resource.
      *
      * @param resource $inputStream
-     * @return array{duration: float, videoCodec: ?string, audioCodec: ?string, canTranscode: bool}
+     * @return array<string, mixed>
      */
     public function probeStreamHeader($inputStream, int $headerBytes = 524288): array
     {
@@ -154,139 +161,39 @@ class FfmpegService
      */
     private function buildFfprobeCommand(string $target): array
     {
-        return [
-            $this->getFfprobeBinary(),
-            '-v',
-            'quiet',
-            self::FFPROBE_ARG_PRINT_FORMAT,
-            'json',
-            self::FFPROBE_ARG_SHOW_FORMAT,
-            self::FFPROBE_ARG_SHOW_STREAMS,
-            $target,
-        ];
+        return $this->commandBuilder->buildFfprobeCommand($this->getFfprobeBinary(), $target);
     }
 
     /**
-     * @return array{duration: float, videoCodec: ?string, audioCodec: ?string, canTranscode: bool}
+     * @return array<string, mixed>
      */
     private function parseFfprobeJsonOutput(string $jsonOutput): array
     {
-        $decoded = json_decode($jsonOutput, true);
-        if (!is_array($decoded)) {
-            throw new FfmpegProbeException('Invalid ffprobe JSON output');
-        }
-
-        $duration = isset($decoded['format']['duration']) ? max(0.0, (float) $decoded['format']['duration']) : 0.0;
-        $streams = isset($decoded['streams']) && is_array($decoded['streams']) ? $decoded['streams'] : [];
-        [$videoCodec, $audioCodec, $duration] = $this->extractStreamMetadata($streams, $duration);
-
-        return [
-            'duration' => round($duration, 2),
-            'videoCodec' => $videoCodec,
-            'audioCodec' => $audioCodec,
-            'canTranscode' => true,
-        ];
+        return $this->metadataParser->parse($jsonOutput);
     }
 
     /**
-     * @param array<mixed> $streams
-     * @return array{0: ?string, 1: ?string, 2: float}
-     */
-    private function extractStreamMetadata(array $streams, float $duration): array
-    {
-        $videoCodec = null;
-        $audioCodec = null;
-
-        foreach ($streams as $stream) {
-            if (!is_array($stream)) {
-                continue;
-            }
-            $type = (string) ($stream['codec_type'] ?? '');
-            $codec = isset($stream['codec_name']) ? (string) $stream['codec_name'] : null;
-            if ($type === 'video' && $videoCodec === null) {
-                $videoCodec = $codec;
-            } elseif ($type === 'audio' && $audioCodec === null) {
-                $audioCodec = $codec;
-            }
-            if ($duration <= 0.0 && isset($stream['duration']) && is_numeric($stream['duration'])) {
-                $duration = max($duration, (float) $stream['duration']);
-            }
-        }
-
-        return [$videoCodec, $audioCodec, $duration];
-    }
-
-    /**
-     * Builds the safe argument array for real-time fragmented MP4 (H.264/AAC) transcoding to stdout.
+     * Builds the safe argument array for real-time fragmented MP4 streaming/transcoding to stdout.
      *
      * @return list<string>
      */
-    public function buildTranscodeCommand(string $inputPath, float $startSeconds = 0.0, ?string $videoCodec = null): array
-    {
-        $safeStart = max(0.0, round($startSeconds, 2));
-        $cmd = [
+    public function buildTranscodeCommand(
+        string $inputPath,
+        float $startSeconds = 0.0,
+        ?string $videoCodec = null,
+        string $mode = 'auto',
+        ?int $audioStreamIndex = null,
+        ?string $hwAccelOverride = null
+    ): array {
+        return $this->commandBuilder->buildTranscodeCommand(
             $this->getFfmpegBinary(),
-            '-nostdin',
-            '-hide_banner',
-            '-loglevel',
-            'error',
-            '-fflags',
-            '+discardcorrupt',
-        ];
-
-        if ($safeStart > 0.0) {
-            $cmd[] = '-ss';
-            $cmd[] = (string) $safeStart;
-        }
-
-        array_push(
-            $cmd,
-            '-i',
             $inputPath,
+            $startSeconds,
+            $videoCodec,
+            $mode,
+            $audioStreamIndex,
+            $hwAccelOverride
         );
-
-        if ($safeStart > 0.0) {
-            $cmd[] = '-avoid_negative_ts';
-            $cmd[] = 'make_zero';
-        }
-
-        array_push(
-            $cmd,
-            '-map',
-            '0:v:0',
-            '-map',
-            '0:a:0?',
-            '-sn',
-            '-dn'
-        );
-
-        if (strtolower((string) $videoCodec) === 'h264') {
-            array_push($cmd, '-c:v', 'copy');
-        } else {
-            array_push($cmd, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p');
-        }
-
-        $threads = $this->resourceService->getFfmpegThreads();
-        if ($threads > 0) {
-            array_push($cmd, '-threads', (string) $threads);
-        }
-
-        array_push(
-            $cmd,
-            '-c:a',
-            'aac',
-            '-b:a',
-            '128k',
-            '-ac',
-            '2',
-            '-movflags',
-            'frag_keyframe+empty_moov+default_base_moof',
-            '-f',
-            'mp4',
-            'pipe:1'
-        );
-
-        return $this->resourceService->wrapWithLowPriority($cmd);
     }
 
     /**
@@ -295,12 +202,76 @@ class FfmpegService
      * @param resource $inputStream
      * @param callable(string): void $writer
      * @param null|callable(): (resource|false) $streamReopener
-     * @param array{videoCodec?: ?string, shouldAbort?: null|callable(): bool} $options
+     * @param array{videoCodec?: ?string, mode?: string, audioStreamIndex?: ?int, shouldAbort?: null|callable(): bool} $options
      */
     public function transcodeStreamToCallback($inputStream, float $startSeconds, callable $writer, ?int $fileSize = null, ?string $cacheKeyPrefix = null, ?callable $streamReopener = null, array $options = []): bool
     {
         $videoCodec = $options['videoCodec'] ?? null;
+        $mode = $options['mode'] ?? 'auto';
+        $audioStreamIndex = $options['audioStreamIndex'] ?? null;
         $shouldAbort = $options['shouldAbort'] ?? null;
+        $hwMode = $this->commandBuilder->resolveEffectiveHwAccelMode(null);
+
+        $bytesWritten = 0;
+        $countingWriter = static function (string $chunk) use ($writer, &$bytesWritten): void {
+            $bytesWritten += strlen($chunk);
+            $writer($chunk);
+        };
+
+        $execOptions = [
+            'startSeconds' => $startSeconds,
+            'fileSize' => $fileSize,
+            'cacheKeyPrefix' => $cacheKeyPrefix,
+            'streamReopener' => $streamReopener,
+            'videoCodec' => $videoCodec,
+            'mode' => $mode,
+            'audioStreamIndex' => $audioStreamIndex,
+            'shouldAbort' => $shouldAbort,
+            'hwAccelOverride' => $hwMode,
+        ];
+
+        $ok = $this->executeTranscodeWithHwMode($inputStream, $countingWriter, $execOptions);
+
+        // Automatic fallback to software encoding when hardware acceleration fails before emitting media bytes
+        if (!$ok && $bytesWritten === 0 && $hwMode !== 'none' && $this->commandBuilder->doesModeEncodeVideo($mode, $videoCodec)) {
+            $this->logger?->warning('Hardware acceleration ({hwMode}) failed; falling back to software libx264.', ['hwMode' => $hwMode]);
+            $reopened = $streamReopener !== null ? $streamReopener() : false;
+            if (is_resource($reopened)) {
+                $execOptions['hwAccelOverride'] = 'none';
+                return $this->executeTranscodeWithHwMode($reopened, $writer, $execOptions);
+            }
+        }
+
+        return $ok;
+    }
+
+    /**
+     * @param resource $inputStream
+     * @param callable(string): void $writer
+     * @param array{
+     *   startSeconds: float,
+     *   fileSize: ?int,
+     *   cacheKeyPrefix: ?string,
+     *   streamReopener: null|callable(): (resource|false),
+     *   videoCodec: ?string,
+     *   mode: string,
+     *   audioStreamIndex: ?int,
+     *   shouldAbort: null|callable(): bool,
+     *   hwAccelOverride: string
+     * } $options
+     */
+    private function executeTranscodeWithHwMode($inputStream, callable $writer, array $options): bool
+    {
+        $startSeconds = $options['startSeconds'];
+        $fileSize = $options['fileSize'];
+        $cacheKeyPrefix = $options['cacheKeyPrefix'];
+        $streamReopener = $options['streamReopener'];
+        $videoCodec = $options['videoCodec'];
+        $mode = $options['mode'];
+        $audioStreamIndex = $options['audioStreamIndex'];
+        $shouldAbort = $options['shouldAbort'];
+        $hwAccelOverride = $options['hwAccelOverride'];
+
         if (
             $fileSize !== null
             && $fileSize > 0
@@ -313,7 +284,7 @@ class FfmpegService
                     $inputStream,
                     $fileSize,
                     $server,
-                    fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds, $videoCodec),
+                    fn (string $url): array => $this->buildTranscodeCommand($url, $startSeconds, $videoCodec, $mode, $audioStreamIndex, $hwAccelOverride),
                     $writer,
                     [
                         'cacheKeyPrefix' => $cacheKeyPrefix,
@@ -324,7 +295,7 @@ class FfmpegService
             }
         }
 
-        $cmd = $this->buildTranscodeCommand('pipe:0', $startSeconds, $videoCodec);
+        $cmd = $this->buildTranscodeCommand('pipe:0', $startSeconds, $videoCodec, $mode, $audioStreamIndex, $hwAccelOverride);
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['pipe', 'w'],

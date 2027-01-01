@@ -63,9 +63,17 @@ class StreamController extends Controller
         $response = $userId instanceof DataResponse ? $userId : null;
 
         if ($response === null) {
+            $mode = strtolower(trim((string) $this->request->getParam('mode', 'auto')));
+            $modeError = $this->ffmpegService->getResourceService()->validateStreamMode($mode);
+            if ($modeError !== null) {
+                return $this->errorResponse($this->l10n->t($modeError['message']), $modeError['status']);
+            }
+
             $path = (string) $this->request->getParam('path', '');
             $sessionToken = (string) $this->request->getParam('sessionToken', '');
             $transcodeRequested = filter_var($this->request->getParam('transcode', false), FILTER_VALIDATE_BOOLEAN);
+            $rawAudioIdx = $this->request->getParam('audioStreamIndex', null);
+            $audioStreamIndex = is_numeric($rawAudioIdx) ? max(0, (int) $rawAudioIdx) : null;
             $startSeconds = max(0.0, (float) $this->request->getParam('start', 0));
 
             try {
@@ -79,8 +87,18 @@ class StreamController extends Controller
                 } else {
                     // Release the PHP session lock BEFORE opening/streaming the file so concurrent requests stay responsive
                     $this->phpSession->close();
-                    $response = ($transcodeRequested && $this->ffmpegService->isTranscodingEnabled())
-                        ? $this->buildTranscodedStreamResponse($userId, $rootId, $resolved['relativePath'], $file, $startSeconds, $sessionToken)
+                    $shouldFfmpeg = $this->ffmpegService->getResourceService()->shouldUseFfmpegForRequest(
+                        $mode,
+                        $transcodeRequested,
+                        $this->ffmpegService->isTranscodingEnabled()
+                    );
+                    $response = $shouldFfmpeg
+                        ? $this->buildTranscodedStreamResponse($userId, $rootId, $resolved['relativePath'], $file, [
+                            'startSeconds' => $startSeconds,
+                            'sessionToken' => $sessionToken,
+                            'mode' => $mode,
+                            'audioStreamIndex' => $audioStreamIndex,
+                        ])
                         : $this->buildDirectStreamResponse($file);
                 }
             } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
@@ -91,19 +109,27 @@ class StreamController extends Controller
         return $response;
     }
 
+    /**
+     * @param array{startSeconds: float, sessionToken: string, mode: string, audioStreamIndex: ?int} $streamOptions
+     */
     private function buildTranscodedStreamResponse(
         string $userId,
         string $rootId,
         string $relativePath,
         \OCP\Files\File $file,
-        float $startSeconds,
-        string $sessionToken = ''
+        array $streamOptions
     ): Response {
+        $startSeconds = $streamOptions['startSeconds'];
+        $sessionToken = $streamOptions['sessionToken'];
+        $mode = $streamOptions['mode'];
+        $audioStreamIndex = $streamOptions['audioStreamIndex'];
         $fileSize = (int) $file->getSize();
         $mtime = (int) $file->getMTime();
         $cachePrefix = 'blk2_' . hash('sha256', $userId . '|' . $rootId . '|' . $relativePath . '|' . $fileSize . '|' . $mtime);
         $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
-        $transcodeKey = hash('sha256', $cachePrefix . '|' . (int) round($startSeconds));
+        $cacheSuffix = ($mode !== 'auto' ? '|' . $mode : '')
+            . ($audioStreamIndex !== null ? '|a' . $audioStreamIndex : '');
+        $transcodeKey = hash('sha256', $cachePrefix . $cacheSuffix . '|' . (int) round($startSeconds));
         $cachedMp4 = $cacheDir . '/' . $transcodeKey . '.mp4';
         $resourceService = $this->ffmpegService->getResourceService();
         $cacheMaxMb = $resourceService->getTranscodeCacheMaxMb();
@@ -125,7 +151,7 @@ class StreamController extends Controller
             return $this->errorResponse($this->l10n->t($message), $status);
         }
 
-        $probeKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
+        $probeKey = sprintf('probe_v2_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $fileSize, $mtime);
         $videoCodec = $resourceService->resolveCachedVideoCodec(
             $probeKey,
             fn (): ?array => $this->probeFromStreamHeader($file)
@@ -147,6 +173,8 @@ class StreamController extends Controller
                 'cachedMp4' => $cachedMp4,
                 'cacheMaxBytes' => $cacheMaxMb * 1024 * 1024,
                 'videoCodec' => $videoCodec,
+                'mode' => $mode,
+                'audioStreamIndex' => $audioStreamIndex,
                 'requestId' => $requestId,
                 'shouldAbort' => $sessionToken !== ''
                     ? static fn (): bool => $sessionService->shouldAbortStream($sessionToken, $requestId)
@@ -157,7 +185,7 @@ class StreamController extends Controller
 
     /**
      * @param resource $stream
-     * @param array{startSeconds: float, fileSize: int, cachePrefix: string, cacheDir: string, cachedMp4: string, cacheMaxBytes: int, videoCodec: ?string, requestId: string, shouldAbort: ?callable(): bool} $options
+     * @param array{startSeconds: float, fileSize: int, cachePrefix: string, cacheDir: string, cachedMp4: string, cacheMaxBytes: int, videoCodec: ?string, mode: string, audioStreamIndex: ?int, requestId: string, shouldAbort: ?callable(): bool} $options
      */
     private function createTranscodedCallbackResponse(
         $stream,
@@ -176,6 +204,8 @@ class StreamController extends Controller
             $file,
             $options['cacheMaxBytes'],
             $options['videoCodec'],
+            $options['mode'],
+            $options['audioStreamIndex'],
             $options['requestId'],
             $options['shouldAbort']
         ) extends Response implements ICallbackResponse {
@@ -198,6 +228,8 @@ class StreamController extends Controller
                 private \OCP\Files\File $file,
                 private int $cacheMaxBytes = 536870912,
                 private ?string $videoCodec = null,
+                private string $mode = 'auto',
+                private ?int $audioStreamIndex = null,
                 private string $requestId = '',
                 ?callable $shouldAbort = null
             ) {
@@ -226,6 +258,8 @@ class StreamController extends Controller
                         static fn () => $file->fopen('r'),
                         [
                             'videoCodec' => $this->videoCodec,
+                            'mode' => $this->mode,
+                            'audioStreamIndex' => $this->audioStreamIndex,
                             'shouldAbort' => $this->shouldAbort,
                         ]
                     );
@@ -375,7 +409,7 @@ class StreamController extends Controller
         $this->phpSession->close();
 
         $cache = $this->cacheFactory?->createDistributed('folder_video_player_probe');
-        $cacheKey = sprintf('probe_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $file->getSize(), $file->getMTime());
+        $cacheKey = sprintf('probe_v2_%s_%s_%d_%d', $rootId, hash('sha256', $relativePath), $file->getSize(), $file->getMTime());
         $cached = $cache?->get($cacheKey);
         if (is_array($cached) && isset($cached['duration']) && array_key_exists('videoCodec', $cached)) {
             return $cached;

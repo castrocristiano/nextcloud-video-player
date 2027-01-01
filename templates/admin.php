@@ -14,6 +14,14 @@ $transcodeCacheMaxMb = isset($_['transcodeCacheMaxMb']) ? (int) $_['transcodeCac
 $ffmpegLowPriority = !isset($_['ffmpegLowPriority']) || !empty($_['ffmpegLowPriority']);
 $sessionTtl = isset($_['sessionTtlSeconds']) ? (int) $_['sessionTtlSeconds'] : 180;
 $maxConcurrent = isset($_['maxConcurrentSessions']) ? (int) $_['maxConcurrentSessions'] : 0;
+$playbackAutoEnabled = !isset($_['playbackAutoEnabled']) || !empty($_['playbackAutoEnabled']);
+$playbackAllowDirect = !isset($_['playbackAllowDirect']) || !empty($_['playbackAllowDirect']);
+$playbackAllowRemux = !isset($_['playbackAllowRemux']) || !empty($_['playbackAllowRemux']);
+$playbackAllowClientDecode = !empty($_['playbackAllowClientDecode']);
+$playbackAllowAudioOnly = !isset($_['playbackAllowAudioOnly']) || !empty($_['playbackAllowAudioOnly']);
+$playbackAllowVideoOnly = !isset($_['playbackAllowVideoOnly']) || !empty($_['playbackAllowVideoOnly']);
+$playbackAllowFull = !isset($_['playbackAllowFull']) || !empty($_['playbackAllowFull']);
+$hwAccelMode = isset($_['hwAccelMode']) ? (string) $_['hwAccelMode'] : 'none';
 ?>
 <div id="ncvp-admin-settings" class="section ncvp-admin-section">
     <h2><?php p($l->t('Nextcloud Video Player')); ?></h2>
@@ -92,6 +100,51 @@ $maxConcurrent = isset($_['maxConcurrentSessions']) ? (int) $_['maxConcurrentSes
             <div class="ncvp-admin-field">
                 <label for="ncvpMaxConcurrent"><?php p($l->t('Max concurrent sessions per user (0 = unlimited)')); ?></label>
                 <input type="number" id="ncvpMaxConcurrent" min="0" max="100" value="<?php p((string) $maxConcurrent); ?>" />
+            </div>
+        </div>
+
+        <h3><?php p($l->t('Playback Strategies & Hardware Acceleration')); ?></h3>
+        <div class="ncvp-admin-grid">
+            <div class="ncvp-admin-field">
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAutoEnabled" <?php if ($playbackAutoEnabled): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Enable automatic intelligent playback strategy')); ?></span>
+                </label>
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAllowDirect" <?php if ($playbackAllowDirect): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Allow Direct Play')); ?></span>
+                </label>
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAllowRemux" <?php if ($playbackAllowRemux): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Allow Remux (container copy without re-encoding)')); ?></span>
+                </label>
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAllowClientDecode" <?php if ($playbackAllowClientDecode): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Allow optional client-side audio decoding')); ?></span>
+                </label>
+            </div>
+            <div class="ncvp-admin-field">
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAllowAudioOnly" <?php if ($playbackAllowAudioOnly): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Allow Audio-only transcoding')); ?></span>
+                </label>
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAllowVideoOnly" <?php if ($playbackAllowVideoOnly): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Allow Video-only transcoding')); ?></span>
+                </label>
+                <label class="ncvp-checkbox-label">
+                    <input type="checkbox" id="ncvpPlaybackAllowFull" <?php if ($playbackAllowFull): ?>checked<?php endif; ?> />
+                    <span><?php p($l->t('Allow Full server-side transcoding')); ?></span>
+                </label>
+                <label for="ncvpHwAccelMode"><?php p($l->t('Hardware acceleration mode')); ?></label>
+                <select id="ncvpHwAccelMode">
+                    <option value="none" <?php if ($hwAccelMode === 'none'): ?>selected<?php endif; ?>><?php p($l->t('Disabled (software only)')); ?></option>
+                    <option value="auto" <?php if ($hwAccelMode === 'auto'): ?>selected<?php endif; ?>><?php p($l->t('Automatic detection (with software fallback)')); ?></option>
+                    <option value="qsv" <?php if ($hwAccelMode === 'qsv'): ?>selected<?php endif; ?>>Intel Quick Sync (QSV)</option>
+                    <option value="vaapi" <?php if ($hwAccelMode === 'vaapi'): ?>selected<?php endif; ?>>VA-API</option>
+                    <option value="nvenc" <?php if ($hwAccelMode === 'nvenc'): ?>selected<?php endif; ?>>NVIDIA NVENC</option>
+                    <option value="amf" <?php if ($hwAccelMode === 'amf'): ?>selected<?php endif; ?>>AMD AMF</option>
+                </select>
             </div>
         </div>
 
