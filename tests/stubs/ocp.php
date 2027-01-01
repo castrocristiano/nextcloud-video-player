@@ -953,3 +953,13 @@ namespace OCP\AppFramework {
         }
     }
 }
+
+namespace Psr\Log {
+    if (!interface_exists(LoggerInterface::class)) {
+        interface LoggerInterface
+        {
+            /** @param array<string, mixed> $context */
+            public function warning(string|\Stringable $message, array $context = []): void;
+        }
+    }
+}

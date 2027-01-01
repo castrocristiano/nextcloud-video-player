@@ -6,8 +6,10 @@ declare(strict_types=1);
 /** @var array<string, mixed> $_ */
 $appVersion = isset($_['appVersion']) ? (string) $_['appVersion'] : '0.1.0';
 $userId = isset($_['userId']) ? (string) $_['userId'] : '';
+$playbackPolicies = isset($_['playbackPolicies']) && is_array($_['playbackPolicies']) ? $_['playbackPolicies'] : [];
+$playbackPoliciesJson = (string) json_encode($playbackPolicies);
 ?>
-<div id="ncvp-app" class="ncvp-app" data-app-version="<?php p($appVersion); ?>" data-user-id="<?php p($userId); ?>">
+<div id="ncvp-app" class="ncvp-app" data-app-version="<?php p($appVersion); ?>" data-user-id="<?php p($userId); ?>" data-playback-policies="<?php p($playbackPoliciesJson); ?>">
     <header class="ncvp-topbar">
         <button type="button" class="ncvp-brand" id="brandHome" aria-label="<?php p($l->t('Return to library home')); ?>">
             <span class="ncvp-brand-icon" aria-hidden="true">&#9654;</span>
@@ -238,6 +240,22 @@ $userId = isset($_['userId']) ? (string) $_['userId'] : '';
                         </select>
                     </div>
 
+                    <div class="ncvp-toolbar-group">
+                        <label for="playbackModeSelect"><?php p($l->t('Mode:')); ?></label>
+                        <select id="playbackModeSelect" aria-label="<?php p($l->t('Select playback mode')); ?>">
+                            <option value="auto"><?php p($l->t('Automatic (recommended)')); ?></option>
+                            <option value="direct"><?php p($l->t('Direct Play')); ?></option>
+                            <option value="remux"><?php p($l->t('Remux (copy streams)')); ?></option>
+                            <option value="client_decode"><?php p($l->t('Client-side decoding')); ?></option>
+                            <option value="audio_only"><?php p($l->t('Convert audio only')); ?></option>
+                            <option value="video_only"><?php p($l->t('Convert video only')); ?></option>
+                            <option value="full"><?php p($l->t('Convert video and audio')); ?></option>
+                        </select>
+                        <button type="button" id="playbackInfoBtn" class="ncvp-btn ncvp-btn-secondary ncvp-btn-sm" title="<?php p($l->t('Technical playback information')); ?>">
+                            <?php p($l->t('Info')); ?>
+                        </button>
+                    </div>
+
                     <div class="ncvp-toolbar-group ncvp-toolbar-toggle">
                         <label class="ncvp-checkbox-label">
                             <input type="checkbox" id="autoplayNextCheckbox" checked />
@@ -245,6 +263,7 @@ $userId = isset($_['userId']) ? (string) $_['userId'] : '';
                         </label>
                     </div>
                 </footer>
+                <div id="playbackInfoPanel" class="ncvp-playback-info hidden" aria-live="polite"></div>
             </div>
         </dialog>
     </div>

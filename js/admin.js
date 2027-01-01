@@ -78,6 +78,14 @@
     const ffmpegLowPriorityCheckbox = document.getElementById("ncvpFfmpegLowPriority");
     const sessionTtlInput = document.getElementById("ncvpSessionTtl");
     const maxConcurrentInput = document.getElementById("ncvpMaxConcurrent");
+    const playbackAutoCheckbox = document.getElementById("ncvpPlaybackAutoEnabled");
+    const playbackDirectCheckbox = document.getElementById("ncvpPlaybackAllowDirect");
+    const playbackRemuxCheckbox = document.getElementById("ncvpPlaybackAllowRemux");
+    const playbackClientDecodeCheckbox = document.getElementById("ncvpPlaybackAllowClientDecode");
+    const playbackAudioOnlyCheckbox = document.getElementById("ncvpPlaybackAllowAudioOnly");
+    const playbackVideoOnlyCheckbox = document.getElementById("ncvpPlaybackAllowVideoOnly");
+    const playbackFullCheckbox = document.getElementById("ncvpPlaybackAllowFull");
+    const hwAccelModeSelect = document.getElementById("ncvpHwAccelMode");
     const statusEl = document.getElementById("ncvpAdminStatus");
 
     form.addEventListener("submit", async (event) => {
@@ -108,6 +116,14 @@
             ffmpegLowPriority: Boolean(ffmpegLowPriorityCheckbox?.checked ?? true),
             sessionTtlSeconds: Number(sessionTtlInput?.value) || 180,
             maxConcurrentSessions: Number(maxConcurrentInput?.value) || 0,
+            playbackAutoEnabled: Boolean(playbackAutoCheckbox?.checked ?? true),
+            playbackAllowDirect: Boolean(playbackDirectCheckbox?.checked ?? true),
+            playbackAllowRemux: Boolean(playbackRemuxCheckbox?.checked ?? true),
+            playbackAllowClientDecode: Boolean(playbackClientDecodeCheckbox?.checked ?? false),
+            playbackAllowAudioOnly: Boolean(playbackAudioOnlyCheckbox?.checked ?? true),
+            playbackAllowVideoOnly: Boolean(playbackVideoOnlyCheckbox?.checked ?? true),
+            playbackAllowFull: Boolean(playbackFullCheckbox?.checked ?? true),
+            hwAccelMode: hwAccelModeSelect?.value || "none",
           }),
         });
         const data = await resp.json().catch(() => null);
