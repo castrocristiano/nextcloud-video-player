@@ -135,4 +135,90 @@ class SettingsControllerTest extends TestCase
         $this->assertSame('folder_video_player', $adminSettings->getSection());
         $this->assertSame(50, $adminSettings->getPriority());
     }
+
+    public function testSavePlaybackPoliciesPersistsAndEnforcesAdmin(): void
+    {
+        $store = [];
+        $config = $this->createMock(IConfig::class);
+        $config->method('setAppValue')->willReturnCallback(static function (string $app, string $key, string $val) use (&$store): void {
+            $store[$key] = $val;
+        });
+        $config->method('getAppValue')->willReturnCallback(static function (string $app, string $key, string $def = '') use (&$store): string {
+            return $store[$key] ?? $def;
+        });
+
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $key, mixed $default = null): mixed => match ($key) {
+            'globalFolders' => [],
+            'playbackAutoEnabled' => true,
+            'playbackAllowDirect' => true,
+            'playbackAllowRemux' => true,
+            'playbackAllowClientDecode' => true,
+            'playbackAllowAudioOnly' => true,
+            'playbackAllowVideoOnly' => false,
+            'playbackAllowFull' => false,
+            'hwAccelMode' => 'vaapi',
+            default => $default,
+        });
+
+        $folderService = $this->createMock(FolderConfigService::class);
+        $folderService->method('saveGlobalFolders')->willReturn([]);
+        $folderService->method('getGlobalConfiguredFolders')->willReturn([]);
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('admin');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $groupManager = $this->createMock(IGroupManager::class);
+        $groupManager->method('isAdmin')->willReturnCallback(static fn (string $uid): bool => $uid === 'admin');
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $controller = new SettingsController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $config,
+            $userSession,
+            $groupManager,
+            $l10n
+        );
+
+        $saveResp = $controller->saveSettings();
+        $this->assertSame(Http::STATUS_OK, $saveResp->getStatus());
+        $data = $saveResp->getData();
+        $this->assertTrue($data['playbackAllowClientDecode']);
+        $this->assertFalse($data['playbackAllowVideoOnly']);
+        $this->assertFalse($data['playbackAllowFull']);
+        $this->assertSame('vaapi', $data['hwAccelMode']);
+
+        $resourceSvc = new \OCA\FolderVideoPlayer\Service\TranscodeResourceService($config);
+        $this->assertTrue($resourceSvc->isPlaybackModeAllowed('remux'));
+        $this->assertTrue($resourceSvc->isPlaybackModeAllowed('client_decode'));
+        $this->assertFalse($resourceSvc->isPlaybackModeAllowed('video_only'));
+        $this->assertFalse($resourceSvc->isPlaybackModeAllowed('full'));
+        $this->assertSame('vaapi', $resourceSvc->getHwAccelMode());
+
+        // Non-admin cannot save policies
+        $regularUser = $this->createMock(IUser::class);
+        $regularUser->method('getUID')->willReturn('bob');
+        $nonAdminSession = $this->createMock(IUserSession::class);
+        $nonAdminSession->method('isLoggedIn')->willReturn(true);
+        $nonAdminSession->method('getUser')->willReturn($regularUser);
+
+        $nonAdminController = new SettingsController(
+            'folder_video_player',
+            $request,
+            $folderService,
+            $config,
+            $nonAdminSession,
+            $groupManager,
+            $l10n
+        );
+        $forbiddenResp = $nonAdminController->saveSettings();
+        $this->assertSame(Http::STATUS_FORBIDDEN, $forbiddenResp->getStatus());
+    }
 }

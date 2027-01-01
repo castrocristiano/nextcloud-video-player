@@ -747,4 +747,49 @@ class StreamAndPageControllerTest extends TestCase
         $this->assertSame(0.0, $resp->getData()['duration']);
         $this->assertTrue($resp->getData()['canTranscode']);
     }
+
+    public function testStreamRejectsDisallowedPlaybackModeWithForbidden(): void
+    {
+        $request = $this->createMock(IRequest::class);
+        $request->method('getParam')->willReturnCallback(static fn (string $k, mixed $d = null): mixed => match ($k) {
+            'path' => '/movie.mkv',
+            'sessionToken' => 'tok1',
+            'mode' => 'full',
+            default => $d,
+        });
+
+        $user = $this->createMock(IUser::class);
+        $user->method('getUID')->willReturn('alice');
+        $userSession = $this->createMock(IUserSession::class);
+        $userSession->method('isLoggedIn')->willReturn(true);
+        $userSession->method('getUser')->willReturn($user);
+
+        $l10n = $this->createMock(IL10N::class);
+        $l10n->method('t')->willReturnArgument(0);
+
+        $config = $this->createMock(\OCP\IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = ''): string => match ($k) {
+            'ffmpeg_enabled' => '1',
+            'playback_allow_full' => '0',
+            default => $d,
+        });
+
+        $ctrl = new StreamController(
+            'folder_video_player',
+            $request,
+            $this->createMock(FolderConfigService::class),
+            $this->createMock(SafeNodeResolver::class),
+            $this->createMock(VideoCatalogService::class),
+            new MediaStreamService(),
+            new FfmpegService($config),
+            $this->createMock(PlaybackSessionService::class),
+            $userSession,
+            $this->createMock(ISession::class),
+            $this->createMock(IPreview::class),
+            $l10n
+        );
+
+        $resp = $ctrl->stream('rk1');
+        $this->assertSame(Http::STATUS_FORBIDDEN, $resp->getStatus());
+    }
 }

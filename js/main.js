@@ -2486,6 +2486,9 @@ function collectDom() {
     subSizeLabel: document.getElementById("subSizeLabel"),
     subSizePlusBtn: document.getElementById("subSizePlusBtn"),
     audioTrackSelect: document.getElementById("audioTrackSelect"),
+    playbackModeSelect: document.getElementById("playbackModeSelect"),
+    playbackInfoBtn: document.getElementById("playbackInfoBtn"),
+    playbackInfoPanel: document.getElementById("playbackInfoPanel"),
     autoplayNextCheckbox: document.getElementById("autoplayNextCheckbox"),
     playPauseBtn: document.getElementById("playPauseBtn"),
     seekBackBtn: document.getElementById("seekBackBtn"),
@@ -2523,6 +2526,13 @@ async function bootApp() {
   const dom = collectDom();
   const initialUserId = rootEl.dataset?.userId || "";
   const state = createAppState(initialUserId);
+  try {
+    state.playbackPolicies = rootEl.dataset?.playbackPolicies
+      ? JSON.parse(rootEl.dataset.playbackPolicies)
+      : {};
+  } catch {
+    state.playbackPolicies = {};
+  }
   const sessionManager = new PlaybackSessionManager(state);
 
   const refreshView = () => {

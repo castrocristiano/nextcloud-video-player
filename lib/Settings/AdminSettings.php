@@ -6,6 +6,7 @@ namespace OCA\FolderVideoPlayer\Settings;
 
 use OCA\FolderVideoPlayer\AppInfo\Application;
 use OCA\FolderVideoPlayer\Service\FolderConfigService;
+use OCA\FolderVideoPlayer\Service\TranscodeResourceService;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\IConfig;
 use OCP\Settings\ISettings;
@@ -34,8 +35,9 @@ class AdminSettings implements ISettings
         $ffmpegLowPriority = $this->config->getAppValue(Application::APP_ID, 'ffmpeg_low_priority', '1') === '1';
         $sessionTtl = (int) $this->config->getAppValue(Application::APP_ID, 'session_ttl_seconds', '180');
         $maxConcurrent = (int) $this->config->getAppValue(Application::APP_ID, 'max_concurrent_sessions', '0');
+        $policies = (new TranscodeResourceService($this->config))->getPlaybackPolicies();
 
-        return new TemplateResponse(Application::APP_ID, 'admin', [
+        return new TemplateResponse(Application::APP_ID, 'admin', array_merge([
             'globalFolders' => $globalFolders,
             'ffmpegEnabled' => $ffmpegEnabled,
             'ffmpegPath' => $ffmpegPath,
@@ -46,7 +48,7 @@ class AdminSettings implements ISettings
             'ffmpegLowPriority' => $ffmpegLowPriority,
             'sessionTtlSeconds' => max(30, $sessionTtl),
             'maxConcurrentSessions' => max(0, $maxConcurrent),
-        ]);
+        ], $policies));
     }
 
     public function getSection(): string
