@@ -125,7 +125,7 @@ class StreamController extends Controller
         $audioStreamIndex = $streamOptions['audioStreamIndex'];
         $fileSize = (int) $file->getSize();
         $mtime = (int) $file->getMTime();
-        $cachePrefix = 'blk2_' . hash('sha256', $userId . '|' . $rootId . '|' . $relativePath . '|' . $fileSize . '|' . $mtime);
+        $cachePrefix = $this->buildBlockCachePrefix($userId, $rootId, $relativePath, $file);
         $cacheDir = rtrim(sys_get_temp_dir(), '/') . '/ncvp_transcode_cache';
         $cacheSuffix = ($mode !== 'auto' ? '|' . $mode : '')
             . ($audioStreamIndex !== null ? '|a' . $audioStreamIndex : '');
@@ -381,7 +381,7 @@ class StreamController extends Controller
             try {
                 $effectiveRoots = $this->folderConfigService->getEffectiveRoots($userId);
                 $resolved = $this->safeNodeResolver->resolveFileInRoot($userId, $rootId, $path, $effectiveRoots);
-                $response = new DataResponse($this->resolveProbePayload($rootId, $resolved['relativePath'], $resolved['file']));
+                $response = new DataResponse($this->resolveProbePayload($userId, $rootId, $resolved['relativePath'], $resolved['file']));
             } catch (InvalidArgumentException|NotPermittedException|NotFoundException $e) {
                 $response = $this->mapDomainException($e);
             } catch (RuntimeException $e) {
@@ -395,7 +395,7 @@ class StreamController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function resolveProbePayload(string $rootId, string $relativePath, \OCP\Files\File $file): array
+    private function resolveProbePayload(string $userId, string $rootId, string $relativePath, \OCP\Files\File $file): array
     {
         if (!$this->ffmpegService->isTranscodingEnabled()) {
             return [
@@ -429,8 +429,39 @@ class StreamController extends Controller
                 ];
             }
         }
+        if ((float) ($info['duration'] ?? 0.0) <= 0.0) {
+            $info['duration'] = $this->probeDurationFromFullStream(
+                $file,
+                $this->buildBlockCachePrefix($userId, $rootId, $relativePath, $file)
+            );
+        }
         $cache?->set($cacheKey, $info, 86400);
         return $info;
+    }
+
+    /**
+     * Key prefix shared by the duration probe and the transcode to reuse cached head/tail blocks.
+     */
+    private function buildBlockCachePrefix(string $userId, string $rootId, string $relativePath, \OCP\Files\File $file): string
+    {
+        return 'blk2_' . hash(
+            'sha256',
+            $userId . '|' . $rootId . '|' . $relativePath . '|' . (int) $file->getSize() . '|' . (int) $file->getMTime()
+        );
+    }
+
+    private function probeDurationFromFullStream(\OCP\Files\File $file, string $cacheKeyPrefix): float
+    {
+        $stream = $file->fopen('r');
+        if (!is_resource($stream)) {
+            return 0.0;
+        }
+        return $this->ffmpegService->probeSeekableStreamDuration(
+            $stream,
+            (int) $file->getSize(),
+            $cacheKeyPrefix,
+            static fn () => $file->fopen('r')
+        );
     }
 
     /**

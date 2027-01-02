@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace OCA\FolderVideoPlayer\Tests\Unit\Service;
 
 use OCA\FolderVideoPlayer\Service\FfmpegService;
+use OCA\FolderVideoPlayer\Service\LoopbackRangeProxy;
 use OCA\FolderVideoPlayer\Service\MediaStreamService;
 use OCP\AppFramework\Http;
 use OCP\IConfig;
@@ -526,5 +527,71 @@ class MediaStreamAndFfmpegServiceTest extends TestCase
         } finally {
             @unlink($fakeFfmpeg);
         }
+    }
+
+    /**
+     * @return array{0: float, 1: bool} Probed duration and whether the input stream was closed
+     */
+    private function probeDurationWithFakeFfprobe(string $scriptBody, string $enabled = '1', int $fileSize = 14): array
+    {
+        $fakeFfprobe = sys_get_temp_dir() . '/ncvp_fake_probe_' . bin2hex(random_bytes(4)) . '.sh';
+        file_put_contents($fakeFfprobe, "#!/bin/sh\n" . $scriptBody . "\n");
+        chmod($fakeFfprobe, 0755);
+        try {
+            $config = $this->createMock(IConfig::class);
+            $config->method('getAppValue')->willReturnCallback(static fn (string $a, string $k, string $d = '') => match ($k) {
+                'ffmpeg_enabled' => $enabled,
+                'ffprobe_path' => $fakeFfprobe,
+                default => $d,
+            });
+            $stream = fopen('php://memory', 'r+');
+            $this->assertIsResource($stream);
+            fwrite($stream, 'SEEKABLE_INPUT');
+            rewind($stream);
+            $duration = (new FfmpegService($config))->probeSeekableStreamDuration($stream, $fileSize);
+            return [$duration, !is_resource($stream)];
+        } finally {
+            @unlink($fakeFfprobe);
+        }
+    }
+
+    public function testProbeSeekableStreamDurationReadsWholeStreamThroughLoopback(): void
+    {
+        $this->assertSame(
+            [1234.5, true],
+            $this->probeDurationWithFakeFfprobe("printf '{\"format\":{\"duration\":\"1234.5\"},\"streams\":[]}'")
+        );
+    }
+
+    public function testProbeSeekableStreamDurationReturnsZeroWhenUnavailable(): void
+    {
+        $valid = "printf '{\"format\":{\"duration\":\"10\"}}'";
+        $this->assertSame([0.0, true], $this->probeDurationWithFakeFfprobe($valid, '0'));
+        $this->assertSame([0.0, true], $this->probeDurationWithFakeFfprobe($valid, '1', 0));
+        $this->assertSame([0.0, true], $this->probeDurationWithFakeFfprobe('exit 1'));
+        $this->assertSame([0.0, true], $this->probeDurationWithFakeFfprobe("printf 'not json'"));
+    }
+
+    public function testProbeSeekableStreamDurationSharesBlockCachePrefix(): void
+    {
+        $config = $this->createMock(IConfig::class);
+        $config->method('getAppValue')->willReturnCallback(
+            static fn (string $a, string $k, string $d = '') => $k === 'ffmpeg_enabled' ? '1' : $d
+        );
+        $proxy = $this->createMock(LoopbackRangeProxy::class);
+        $proxy->expects($this->once())->method('serve')->willReturnCallback(
+            function ($input, int $size, $server, callable $builder, callable $writer, array $options): bool {
+                $this->assertSame('blk2_shared', $options['cacheKeyPrefix']);
+                $writer('{"format":{"duration":"42.5"}}');
+                fclose($server);
+                fclose($input);
+                return true;
+            }
+        );
+        $stream = fopen('php://memory', 'r+');
+        $this->assertIsResource($stream);
+
+        $service = new FfmpegService($config, null, null, $proxy);
+        $this->assertSame(42.5, $service->probeSeekableStreamDuration($stream, 14, 'blk2_shared'));
     }
 }

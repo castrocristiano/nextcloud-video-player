@@ -30,6 +30,7 @@ export const TRANSCODE_EXTENSIONS = new Set([
   "3gp",
   "ts",
   "m2ts",
+  "vob",
 ]);
 
 function requiresImmediateTranscode(filename) {

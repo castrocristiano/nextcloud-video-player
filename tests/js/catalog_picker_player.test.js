@@ -482,6 +482,32 @@ describe("catalog, picker, and player modules", () => {
     expect(dom.videoElement.currentTime).toBe(15);
     expect(switchSpy).not.toHaveBeenCalled();
 
+    // DVD .VOB files go straight to the transcoded stream
+    state.capabilities.ffmpegEnabled = true;
+    state.videos = [
+      {
+        id: "u1:/VIDEO_TS/VTS_01_1.VOB",
+        rootId: "u1",
+        rootLabel: "Videos",
+        relativePath: "/VIDEO_TS/VTS_01_1.VOB",
+        name: "VTS_01_1.VOB",
+        progress: null,
+        subtitles: [],
+      },
+    ];
+    globalThis.fetch = vi.fn(async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes("/api/v1/sessions/start")
+          ? { sessionToken: "tok-vob", progress: null }
+          : { duration: 1200 },
+    }));
+    await player.openVideoByIndex(0);
+    expect(state.isTranscodedStream).toBe(true);
+    expect(dom.videoElement.src).toContain("transcode=1");
+    await vi.waitFor(() => expect(state.totalDuration).toBe(1200));
+
     // Open transcoded .mkv with resume offset and render activeCues with stripped HTML tags
     state.capabilities.ffmpegEnabled = true;
     const mkvProgress = {

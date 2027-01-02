@@ -27,9 +27,13 @@ class VideoCatalogService
         'mpg' => 'video/mpeg',
         'mpeg' => 'video/mpeg',
         'ts' => 'video/mp2t',
+        'vob' => 'video/dvd',
         'rmvb' => 'application/vnd.rn-realmedia-vbr',
         'rm' => 'application/vnd.rn-realmedia',
     ];
+
+    /** DVD-Video menu files (VIDEO_TS.VOB, VTS_nn_0.VOB) hold no playable title content. */
+    private const DVD_MENU_FILENAME_PATTERN = '/^(?:VIDEO_TS|VTS_\d{2}_0)\.VOB$/iD';
 
     public const MAX_SEARCH_DEPTH = 6;
     public const MAX_SEARCH_RESULTS = 250;
@@ -215,6 +219,9 @@ class VideoCatalogService
 
     public function isSupportedVideoFilename(string $filename): bool
     {
+        if (preg_match(self::DVD_MENU_FILENAME_PATTERN, $filename) === 1) {
+            return false;
+        }
         $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
         return isset(self::DIRECT_VIDEO_EXTENSIONS[$ext]) || isset(self::LEGACY_VIDEO_EXTENSIONS[$ext]);
     }
